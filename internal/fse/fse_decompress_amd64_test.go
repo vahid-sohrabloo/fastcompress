@@ -142,7 +142,7 @@ func TestDecompressAsmEquiv(t *testing.T) {
 	}
 }
 
-func FuzzDecompressAsmEquiv(f *testing.F) {
+func FuzzFSEDecompressAsmEquiv(f *testing.F) {
 	for _, src := range [][]byte{[]byte("aaaabbbcccddeeeffffggggggg hello hello hello"), bytes.Repeat([]byte{1, 2, 3, 1, 1, 1, 2}, 50), bytes.Repeat([]byte("abcdefgh abc"), 20)} {
 		dst := make([]byte, 1024)
 		if n, err := Compress2(dst, src, 255, 6); err == nil && n > 1 {
