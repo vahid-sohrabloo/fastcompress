@@ -1269,8 +1269,11 @@ func (d *dctx) decompressSequencesBodySplitLitBuffer(out []byte, ostart, maxDstS
 			// Where the assembly fast loop runs, it takes the sequences
 			// while it can, up to C's break if it reaches it (brk); the
 			// loop below continues.
-			f := seqFast{out: out, op: op, oend: oend, lits: out, litPtr: litPtr, litEnd: dctxLitBufferEnd,
-				prefixStart: prefixStart, nbSeq: nbSeq, split: true}
+			var f seqFast // filled in place, as seqFast.runAsm fills its block
+			f.out, f.op, f.oend = out, op, oend
+			f.lits, f.litPtr, f.litEnd = out, litPtr, dctxLitBufferEnd
+			f.prefixStart, f.nbSeq = prefixStart, nbSeq
+			f.split = true
 			sequence, brk, e := sequencesFastSplit(&seqState, &f, extDict)
 			if e != 0 {
 				return 0, e
@@ -1320,8 +1323,10 @@ func (d *dctx) decompressSequencesBodySplitLitBuffer(out []byte, ostart, maxDstS
 
 		if nbSeq > 0 {
 			// there is remaining lit from extra buffer
-			f := seqFast{out: out, op: op, oend: oend, lits: lits, litPtr: litPtr, litEnd: litBufferEnd,
-				prefixStart: prefixStart, nbSeq: nbSeq}
+			var f seqFast // filled in place, as seqFast.runAsm fills its block
+			f.out, f.op, f.oend = out, op, oend
+			f.lits, f.litPtr, f.litEnd = lits, litPtr, litBufferEnd
+			f.prefixStart, f.nbSeq = prefixStart, nbSeq
 			if e := sequencesFast(&seqState, &f, extDict); e != 0 {
 				return 0, e
 			}
@@ -1415,8 +1420,10 @@ func (d *dctx) decompressSequencesBody(out []byte, ostart, maxDstSize int,
 
 		// Where the assembly fast loop runs, it takes the sequences while
 		// it can; the loop below finishes the block.
-		f := seqFast{out: out, op: op, oend: oend, lits: lits, litPtr: litPtr, litEnd: litEnd,
-			prefixStart: prefixStart, nbSeq: nbSeq}
+		var f seqFast // filled in place, as seqFast.runAsm fills its block
+		f.out, f.op, f.oend = out, op, oend
+		f.lits, f.litPtr, f.litEnd = lits, litPtr, litEnd
+		f.prefixStart, f.nbSeq = prefixStart, nbSeq
 		if e := sequencesFast(&seqState, &f, extDict); e != 0 {
 			return 0, e
 		}

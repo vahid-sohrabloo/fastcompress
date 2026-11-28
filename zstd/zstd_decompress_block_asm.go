@@ -117,28 +117,30 @@ func (f *seqFast) asmOK() bool {
 // sequencesFastSplit's.
 func (f *seqFast) runAsm(st *seqState, extDict []byte) (seq, bool) {
 	src, ptr, container, consumed := st.dStream.Raw()
-	a := seqAsmArgs{
-		bitContainer: container,
-		bitsConsumed: uint64(consumed),
-		ptr:          ptr,
-		src:          &src[0],
-		stateLL:      st.stateLL.state,
-		stateML:      st.stateML.state,
-		stateOf:      st.stateOffb.state,
-		tableLL:      &st.stateLL.table[0],
-		tableML:      &st.stateML.table[0],
-		tableOf:      &st.stateOffb.table[0],
-		rep:          st.prevOffset,
-		out:          &f.out[0],
-		op:           f.op,
-		oendW:        f.oend - wildcopyOverlength,
-		lits:         &f.lits[0],
-		litPtr:       f.litPtr,
-		litEnd:       f.litEnd,
-		prefixStart:  f.prefixStart,
-		nbSeq:        f.nbSeq,
-		extLen:       len(extDict),
-	}
+	// Filled in place, and the repeat offsets one word at a time (here and
+	// back): a 16-byte load of words just stored separately stalls the CPU,
+	// which building the block elsewhere and copying it would also do.
+	var a seqAsmArgs
+	a.bitContainer = container
+	a.bitsConsumed = uint64(consumed)
+	a.ptr = ptr
+	a.src = &src[0]
+	a.stateLL = st.stateLL.state
+	a.stateML = st.stateML.state
+	a.stateOf = st.stateOffb.state
+	a.tableLL = &st.stateLL.table[0]
+	a.tableML = &st.stateML.table[0]
+	a.tableOf = &st.stateOffb.table[0]
+	a.out = &f.out[0]
+	a.op = f.op
+	a.oendW = f.oend - wildcopyOverlength
+	a.lits = &f.lits[0]
+	a.litPtr = f.litPtr
+	a.litEnd = f.litEnd
+	a.prefixStart = f.prefixStart
+	a.nbSeq = f.nbSeq
+	a.extLen = len(extDict)
+	a.rep[0], a.rep[1], a.rep[2] = st.prevOffset[0], st.prevOffset[1], st.prevOffset[2]
 	if len(extDict) > 0 {
 		a.ext = &extDict[0]
 	}
@@ -156,7 +158,7 @@ func (f *seqFast) runAsm(st *seqState, extDict []byte) (seq, bool) {
 	}
 	st.dStream.SetRaw(src, a.ptr, a.bitContainer, uint32(a.bitsConsumed))
 	st.stateLL.state, st.stateML.state, st.stateOffb.state = a.stateLL, a.stateML, a.stateOf
-	st.prevOffset = a.rep
+	st.prevOffset[0], st.prevOffset[1], st.prevOffset[2] = a.rep[0], a.rep[1], a.rep[2]
 	f.op, f.litPtr, f.nbSeq = a.op, a.litPtr, a.nbSeq
 	return seq{litLength: a.litLength, matchLength: a.matchLength, offset: a.offset}, a.pending != 0
 }
