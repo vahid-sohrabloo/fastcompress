@@ -212,7 +212,7 @@ jobs:
               }
               if (nz == 0) { print "no zstd/zstd_decompress*.go in the profile"; bad = 1 }
               if (nh == 0) { print "no internal/huf/huf_decompress*.go in the profile"; bad = 1 }
-              if (nf == 0) { print "no internal/fse decoder file in the profile"; bad = 1 }
+              if (nf == 0) { print "no internal/fse/fse_decompress*.go or entropy_common.go in the profile"; bad = 1 }
               exit bad
             }' cover.out
       - name: Coverage gate (DEFLATE core files, 95% of statements)

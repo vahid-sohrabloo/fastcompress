@@ -127,7 +127,7 @@ func TestReadNCountLongZeroRun(t *testing.T) {
 	const tableLog = MinTableLog
 	for last := uint(40); last <= maxSymbolValue; last++ {
 		norm := make([]int16, last+1)
-		norm[0], norm[last] = 1<<tableLog-1, 1
+		norm[0], norm[last] = (1<<tableLog)-1, 1
 		buf := make([]byte, NCountWriteBound(last, tableLog))
 		n, err := WriteNCount(buf, norm, last, tableLog)
 		if err != nil {

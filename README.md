@@ -147,8 +147,8 @@ is bounded by `WithDecoderMaxMemory`. CI enforces this:
   and (amd64) without BMI2. Every target's seed corpus also runs as a test,
   with and without the `noasm` tag.
 - A coverage gate: each Huffman, FSE and zstd decoder file
-  (`zstd_decompress*.go`, `huf_decompress*.go`, `fse_decompress*.go` and the
-  FSE header reader) must stay at 95% statement coverage or more.
+  (`zstd_decompress*.go`, `huf_decompress*.go`, `fse_decompress*.go` and
+  `internal/fse/entropy_common.go`) must stay at 95% statement coverage or more.
 
 ## Deliberate API differences
 
