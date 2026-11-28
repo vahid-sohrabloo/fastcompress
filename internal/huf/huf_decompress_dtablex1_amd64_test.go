@@ -157,11 +157,53 @@ func TestDTableX1AsmGuard(t *testing.T) {
 				t.Fatalf("log %d: the exact table does not fit", tableLog)
 			}
 			fillDTableX1(dt, &weights, &symbols, &rankVal, &starts, nbSymbols, tableLog)
-			if fillDTableX1Fits(dt[:size-1], &rankVal, nbSymbols, tableLog) {
-				t.Fatalf("log %d: a short table fits", tableLog)
+
+			// The capacity ends with the length: the Go fill could otherwise
+			// reslice into the omitted entry. No entry has the value 0xFFFF.
+			dt[size-1] = 0xFFFF
+			starts = rankStart
+			if !panics(func() {
+				fillDTableX1(dt[:size-1:size-1], &weights, &symbols, &rankVal, &starts, nbSymbols, tableLog)
+			}) {
+				t.Fatalf("log %d: filling a short table did not panic", tableLog)
+			}
+			if dt[size-1] != 0xFFFF {
+				t.Fatalf("log %d: the entry after a short table was written", tableLog)
 			}
 		}
 	}
+}
+
+// TestDTableX1FitsRejects checks that arguments outside the assembly's
+// preconditions do not fit, even with room to spare in the table.
+func TestDTableX1FitsRejects(t *testing.T) {
+	dt := make([]uint16, 1<<TableLogMax)
+	for _, c := range []struct {
+		name                string
+		rank, count         uint32 // rankVal[rank] = count
+		nbSymbols, tableLog uint32
+		fits                bool
+	}{
+		{name: "limits", nbSymbols: SymbolValueMax + 1, tableLog: TableLogMax, fits: true},
+		{name: "too many symbols", nbSymbols: SymbolValueMax + 2, tableLog: TableLogMax},
+		{name: "table log 0", nbSymbols: 2},
+		{name: "table log too large", nbSymbols: 2, tableLog: TableLogMax + 1},
+		{name: "counts too large", count: SymbolValueMax + 2, nbSymbols: 2, tableLog: TableLogMax},
+		{name: "too many entries", rank: TableLogMax, count: 3, nbSymbols: 3, tableLog: TableLogMax},
+	} {
+		var rankVal [TableLogMax + 1]uint32
+		rankVal[c.rank] = c.count
+		if got := fillDTableX1Fits(dt, &rankVal, c.nbSymbols, c.tableLog); got != c.fits {
+			t.Errorf("%s: fits = %v, want %v", c.name, got, c.fits)
+		}
+	}
+}
+
+// panics reports whether f panics.
+func panics(f func()) (did bool) {
+	defer func() { did = recover() != nil }()
+	f()
+	return false
 }
 
 func FuzzDTableX1AsmEquiv(f *testing.F) {
