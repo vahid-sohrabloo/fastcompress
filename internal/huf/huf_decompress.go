@@ -113,7 +113,7 @@ func ReadDTableX1(dt *DTable, src []byte, flags int) (int, error) {
 	_ = flags
 	var (
 		rankVal    [TableLogMax + 1]uint32 // C: HUF_TABLELOG_ABSOLUTEMAX + 1
-		rankStart  [TableLogMax + 1]uint32
+		rankStart  [16]uint32              // C: TableLogMax+1 entries; 16 so any weight&0xF indexes it
 		symbols    [SymbolValueMax + 1]byte
 		huffWeight [SymbolValueMax + 1]byte
 	)
@@ -137,9 +137,8 @@ func ReadDTableX1(dt *DTable, src []byte, flags int) (int, error) {
 		dt.desc = dtd
 	}
 
-	// Compute symbols and rankStart given rankVal: symbols holds the
-	// symbols ordered by weight, rankStart the offset of each rank in the
-	// DTable.
+	// rankStart is the offset of each weight's first symbol among the
+	// symbols ordered by weight.
 	{
 		var nextRankStart uint32
 		for n := 0; n < int(tableLog)+1; n++ {
@@ -147,6 +146,20 @@ func ReadDTableX1(dt *DTable, src []byte, flags int) (int, error) {
 			nextRankStart += rankVal[n]
 			rankStart[n] = curr
 		}
+	}
+	fillDTableX1(dt.x1[:], &huffWeight, &symbols, &rankVal, &rankStart, nbSymbols, tableLog)
+	return iSize, nil
+}
+
+// fillDTableX1Go orders the symbols by weight into symbols, then fills dt
+// with each symbol's entries. rankStart holds each weight's first index in
+// symbols and is left advanced; rankVal holds each weight's symbol count,
+// and dt must hold the entries they add up to.
+// C: huf_decompress.c:HUF_readDTableX1_wksp (its second half)
+func fillDTableX1Go(dt []uint16, huffWeight, symbols *[SymbolValueMax + 1]byte, rankVal *[TableLogMax + 1]uint32,
+	rankStart *[16]uint32, nbSymbols, tableLog uint32) {
+	// sort the symbols by weight
+	{
 		n := 0
 		for ; n+4 <= int(nbSymbols); n += 4 {
 			// ReadStats leaves no weight above TableLogMax, so the masks
@@ -175,7 +188,7 @@ func ReadDTableX1(dt *DTable, src []byte, flags int) (int, error) {
 			length := (1 << w) >> 1
 			nbBits := uint16(tableLog + 1 - w)
 			syms := symbols[symbol : symbol+symbolCount]
-			fill := dt.x1[rankStart : rankStart+symbolCount*length]
+			fill := dt[rankStart : rankStart+symbolCount*length]
 			switch length {
 			case 1:
 				for s, sym := range syms {
@@ -216,7 +229,6 @@ func ReadDTableX1(dt *DTable, src []byte, flags int) (int, error) {
 			rankStart += symbolCount * length
 		}
 	}
-	return iSize, nil
 }
 
 // decodeSymbolX1. C: huf_decompress.c:HUF_decodeSymbolX1
