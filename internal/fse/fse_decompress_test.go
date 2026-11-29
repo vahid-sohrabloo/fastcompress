@@ -2,7 +2,9 @@ package fse
 
 import (
 	"bytes"
+	"errors"
 	"math/rand/v2"
+	"slices"
 	"testing"
 )
 
@@ -116,5 +118,78 @@ func TestDecompressWkspSizeU32(t *testing.T) {
 	}
 	if DecompressWkspSizeU32(6, 12) <= budget || DecompressWkspSizeU32(5, 91) > budget || DecompressWkspSizeU32(5, 92) <= budget {
 		t.Fatal("budget limits differ from C")
+	}
+}
+
+// TestReadNCountLongZeroRun reads headers that end in a run of zero counts
+// long enough to need many repeat codes within the last bytes.
+func TestReadNCountLongZeroRun(t *testing.T) {
+	const tableLog = MinTableLog
+	for last := uint(40); last <= maxSymbolValue; last++ {
+		norm := make([]int16, last+1)
+		norm[0], norm[last] = (1<<tableLog)-1, 1
+		buf := make([]byte, NCountWriteBound(last, tableLog))
+		n, err := WriteNCount(buf, norm, last, tableLog)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var got [maxSymbolValue + 1]int16
+		gotMax := uint(maxSymbolValue)
+		gotLog, size, err := ReadNCount(got[:], &gotMax, buf[:n])
+		if err != nil {
+			t.Fatalf("last symbol %d: %v", last, err)
+		}
+		if size != n || gotMax != last || gotLog != tableLog || !slices.Equal(got[:last+1], norm) {
+			t.Fatalf("last symbol %d: size %d max %d log %d, want %d %d %d", last, size, gotMax, gotLog, n, last, tableLog)
+		}
+	}
+}
+
+// TestBuildDTableRejects checks the limits buildDTable enforces.
+func TestBuildDTableRejects(t *testing.T) {
+	for _, c := range []struct {
+		name            string
+		second          int16 // norm[1]; norm[0] is 16
+		maxSV, tableLog uint32
+		want            error
+	}{
+		{"valid", 16, 1, 5, nil},
+		{"maxSymbol too large", 16, maxSymbolValue + 1, 5, ErrMaxSymbolTooLarge},
+		{"tableLog too large", 16, 1, MaxTableLog + 1, ErrTableLogTooLarge},
+		{"counts short of the table", 15, 1, 5, ErrGeneric},
+	} {
+		norm := [maxSymbolValue + 1]int16{16, c.second}
+		var dt dTable
+		if err := buildDTable(&dt, norm[:], c.maxSV, c.tableLog); !errors.Is(err, c.want) {
+			t.Errorf("%s: %v, want %v", c.name, err, c.want)
+		}
+	}
+}
+
+// TestDecompressWkspLimits checks that a table above maxLog or above the
+// workspace budget is rejected.
+func TestDecompressWkspLimits(t *testing.T) {
+	src := bytes.Repeat([]byte("aaaaaaaabbbbcccdde"), 40)
+	buf := make([]byte, len(src)+512)
+	n, err := Compress2(buf, src, 255, 6)
+	if err != nil || n <= 1 {
+		t.Fatalf("compress: %d, %v", n, err)
+	}
+	var norm [maxSymbolValue + 1]int16
+	maxSV := uint(maxSymbolValue)
+	log, _, err := ReadNCount(norm[:], &maxSV, buf[:n])
+	if err != nil {
+		t.Fatal(err)
+	}
+	need := DecompressWkspSizeU32(log, maxSV)
+	out := make([]byte, len(src))
+	if d, err := DecompressWksp(out, buf[:n], log, need); err != nil || !bytes.Equal(out[:d], src) {
+		t.Fatalf("at the limits: %d bytes, %v", d, err)
+	}
+	if _, err := DecompressWksp(out, buf[:n], log-1, need); !errors.Is(err, ErrTableLogTooLarge) {
+		t.Errorf("maxLog %d: %v", log-1, err)
+	}
+	if _, err := DecompressWksp(out, buf[:n], log, need-1); !errors.Is(err, ErrTableLogTooLarge) {
+		t.Errorf("workspace one short: %v", err)
 	}
 }

@@ -9,7 +9,8 @@
 #      the caller's goroutine (Task 13 fix round 1); a second call fails.
 #      Decoder files: zstd/zstd_decompress*.go, zstd/zstd_ddict.go,
 #      zstd/decoder*.go, zstd/header.go, zstd/snappy.go,
-#      internal/huf/huf_decompress*.go, and (gzip/DEFLATE port, decision D5)
+#      internal/huf/huf_decompress*.go, internal/fse/fse_decompress*.go,
+#      internal/fse/entropy_common.go, and (gzip/DEFLATE port, decision D5)
 #      internal/deflate/{decode_table*.go,static_codes.go,*decompress*.go},
 #      plus internal/adler32/*.go (called by the zlib decoder), and (lz4
 #      port) lz4/lz4_decompress*.go and lz4/lz4frame_decompress*.go.
@@ -39,6 +40,7 @@ decoder=()
 ndecoder=0
 for f in zstd/zstd_decompress*.go zstd/zstd_ddict.go zstd/decoder*.go zstd/header.go zstd/snappy.go \
   internal/huf/huf_decompress*.go \
+  internal/fse/fse_decompress*.go internal/fse/entropy_common.go \
   internal/deflate/decode_table*.go internal/deflate/static_codes.go internal/deflate/*decompress*.go \
   internal/adler32/*.go \
   lz4/lz4_decompress*.go lz4/lz4frame_decompress*.go; do
