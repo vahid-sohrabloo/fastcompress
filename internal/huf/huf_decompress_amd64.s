@@ -128,7 +128,7 @@
 //
 // C: huf_decompress_amd64.S:HUF_decompress4X1_usingDTable_internal_fast_asm_loop
 // (huf_decompress.c:HUF_decompress4X1_usingDTable_internal_fast_c_loop).
-// Preconditions (decompressFastArgsInit, newFastArgs): dt.desc.tableLog ==
+// Preconditions (decompressFastArgsInit, fastArgs.fill): dt.desc.tableLog ==
 // 11; every iend[i] - ip[i] == 8 and every length_i >= 8; 0 <= op[0] <
 // op[1] < op[2] < op[3] < oend == len(dst), op[i+1] - op[i] ==
 // (len(dst)+3)/4; ilowest = &src[0], dst = &dst[0].
