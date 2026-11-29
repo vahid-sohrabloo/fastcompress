@@ -25,9 +25,10 @@ jobs:
       matrix:
         runner: [ubuntu-latest, ubuntu-24.04-arm]
         asm: ["on", "off", nobmi2]
-        # deflate = the gzip/DEFLATE packages, zstd = every other package:
-        # all targets at 10m each do not fit in one job's 360 minutes.
-        suite: [zstd, deflate]
+        # deflate = the gzip/DEFLATE packages, lz4 = the lz4 package, zstd =
+        # every other package. A job is limited to 360 minutes, so with the
+        # setup a suite holds at most 35 targets at 10m each.
+        suite: [zstd, lz4, deflate]
         exclude:
           # BMI2 is x86 only: on arm64 nobmi2 is the same run as on.
           - runner: ubuntu-24.04-arm
@@ -67,7 +68,12 @@ jobs:
           SUITE: ${{ matrix.suite }}
         run: |
           deflate='/(flate|gzip|zlib|internal/deflate|internal/deflatetest|internal/adler32)$'
-          if [ "$SUITE" = deflate ]; then sel=(grep -E "$deflate"); else sel=(grep -Ev "$deflate"); fi
+          lz4='/lz4$'
+          case "$SUITE" in
+            deflate) sel=(grep -E "$deflate") ;;
+            lz4) sel=(grep -E "$lz4") ;;
+            *) sel=(grep -Ev "$deflate|$lz4") ;;
+          esac
           args=()
           for p in $(go list ./... | "${sel[@]}"); do args+=(-p "$p"); done
           scripts/fuzz.sh -t 10m "${args[@]}"
