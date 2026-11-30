@@ -1467,17 +1467,26 @@ func checkStreamResult(t *testing.T, what string, data []byte, cargs []string, s
 
 // readsBeyondWindow reports whether a stream's result (got, serr) may
 // differ from DecodeAll's (want, derr) in its bytes, and so in their
-// checksum: C, decoding data with cref options args, gives other bytes when
-// it streams through its round buffer than when it streams into one flat
-// buffer (-stable-out), where it has the history DecodeAll has. got must
-// have the length of C's round buffer stream and fail the checksum when it
-// does, and want and derr must be the flat result (else t fails). got's
-// bytes are not compared.
+// checksum. It may when C, decoding data with cref options args, gives
+// other bytes streaming through its round buffer than streaming into one
+// flat buffer (-stable-out), which keeps the history DecodeAll keeps, and
+//
+//   - want and derr are the flat result (bytes, success or failure),
+//   - got has the length of C's round buffer result and fails the checksum
+//     exactly when that does,
+//   - got is want up to C's first differing byte.
+//
+// got's later bytes are not compared.
 //
 // C's two differ for a match offset beyond the window of a frame that is
 // not single segment. Such an offset is invalid, but not always rejected:
 // what it reads then depends on where the round buffer wrapped, and so on
 // how the input was cut.
+//
+// C's flat result is a stream's, which on some damaged input is not
+// DecodeAll's: a content size over fuzzLimit (the flat buffer's size), or
+// what only our stream and DecodeAll reject (an empty compressed block, a
+// wrong content size before an empty last block). Such input is not excused.
 func readsBeyondWindow(t testing.TB, data []byte, args []string, got []byte, serr error, want []byte, derr error) bool {
 	t.Helper()
 	cref := func(more ...string) ([]byte, error) {
@@ -1497,9 +1506,14 @@ func readsBeyondWindow(t testing.TB, data []byte, args []string, got []byte, ser
 		return false
 	}
 	if (ferr == nil) != (derr == nil) || !bytes.Equal(want, flat) {
-		t.Fatalf("DecodeAll: %d bytes, %v; C into one buffer: %d bytes, %v", len(want), derr, len(flat), ferr)
+		t.Logf("beyond the window, but not excused: C into one buffer gives %d bytes, %v", len(flat), ferr)
+		return false
 	}
-	return true
+	k := 0 // C's first differing byte
+	for k < min(len(ring), len(flat)) && ring[k] == flat[k] {
+		k++
+	}
+	return bytes.Equal(got[:k], want[:k])
 }
 
 // fuzzSeeds adds the decode seeds and the malicious corpus to f, with
