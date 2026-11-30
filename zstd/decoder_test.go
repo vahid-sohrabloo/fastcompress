@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/binary"
 	"errors"
+	"fmt"
 	"io"
 	"math"
 	"math/rand/v2"
@@ -1424,7 +1425,12 @@ func TestDecodeTo(t *testing.T) {
 //     Only with a dictionary (dicts) can the two paths differ here: the
 //     long-offset share depends on the input alone.
 //     The output (the blocks before it) is the same.
-func checkStreamResult(t *testing.T, what string, singleSegment, dicts bool, got []byte, serr error, want []byte, derr error) {
+//
+// For a frame that is not single segment and reads beyond its window
+// (readsBeyondWindow, which gets data and cargs, the cref options for the
+// Decoder's options), the bytes (not their number) may also differ, and the
+// stream alone may fail the checksum over them.
+func checkStreamResult(t *testing.T, what string, data []byte, cargs []string, singleSegment, dicts bool, got []byte, serr error, want []byte, derr error) {
 	t.Helper()
 	if derr == io.ErrUnexpectedEOF {
 		if serr == nil || !bytes.HasPrefix(got, want) {
@@ -1445,13 +1451,69 @@ func checkStreamResult(t *testing.T, what string, singleSegment, dicts bool, got
 		var ce *corruptError
 		return errors.Is(err, ErrWindowSizeTooSmall) || errors.As(err, &ce) && ce.code.cCode() == int(dErrCorruptionDetected)
 	}
+	if !singleSegment && derr == nil && errors.Is(serr, ErrCRCMismatch) &&
+		readsBeyondWindow(t, data, cargs, got, serr, want, derr) {
+		return
+	}
 	sameClass := derr == nil && serr == nil || derr != nil && serr != nil && errClass(derr) == errClass(serr)
 	if !sameClass && !(derr != nil && serr != nil && (blockOrFrame(derr) || blockOrFrame(serr) || dicts && seqCorrupt(derr) && seqCorrupt(serr))) {
 		t.Fatalf("%s: DecodeAll %v, stream %v", what, derr, serr)
 	}
-	if !bytes.Equal(got, want) {
+	if !bytes.Equal(got, want) && (singleSegment || len(got) != len(want) ||
+		!readsBeyondWindow(t, data, cargs, got, serr, want, derr)) {
 		t.Fatalf("%s: outputs differ: stream %d bytes, DecodeAll %d (%v)", what, len(got), len(want), derr)
 	}
+}
+
+// readsBeyondWindow reports whether a stream's result (got, serr) may
+// differ from DecodeAll's (want, derr) in its bytes, and so in their
+// checksum. It may when C, decoding data with cref options args, gives
+// other bytes streaming through its round buffer than streaming into one
+// flat buffer (-stable-out), which keeps the history DecodeAll keeps, and
+//
+//   - want and derr are the flat result (bytes, success or failure),
+//   - got has the length of C's round buffer result and fails the checksum
+//     exactly when that does,
+//   - got is want up to C's first differing byte.
+//
+// got's later bytes are not compared.
+//
+// C's two differ for a match offset beyond the window of a frame that is
+// not single segment. Such an offset is invalid, but not always rejected:
+// what it reads then depends on where the round buffer wrapped, and so on
+// how the input was cut.
+//
+// C's flat result is a stream's, which on some damaged input is not
+// DecodeAll's: a content size over fuzzLimit (the flat buffer's size), or
+// what only our stream and DecodeAll reject (an empty compressed block, a
+// wrong content size before an empty last block). Such input is not excused.
+func readsBeyondWindow(t testing.TB, data []byte, args []string, got []byte, serr error, want []byte, derr error) bool {
+	t.Helper()
+	cref := func(more ...string) ([]byte, error) {
+		// 1-byte chunks: an error loses none of the output before it.
+		a := append([]string{"dstream", "-chunk-size", "1"}, args...)
+		out, err := creftest.RunPartial(t, data, append(a, more...)...)
+		// Only a decoding result counts, not a failure to run.
+		if err != nil && !strings.Contains(err.Error(), "ERR ") && !strings.Contains(err.Error(), "INCOMPLETE ") {
+			t.Fatal(err)
+		}
+		return out, err
+	}
+	ring, rerr := cref("-out-size", strconv.Itoa(dStreamOutSize))
+	flat, ferr := cref("-out-size", strconv.Itoa(fuzzLimit), "-stable-out", "1")
+	badSum := rerr != nil && strings.Contains(rerr.Error(), fmt.Sprintf("ERR %d ", dErrChecksumWrong))
+	if bytes.Equal(ring, flat) || len(got) != len(ring) || errors.Is(serr, ErrCRCMismatch) != badSum {
+		return false
+	}
+	if (ferr == nil) != (derr == nil) || !bytes.Equal(want, flat) {
+		t.Logf("beyond the window, but not excused: C into one buffer gives %d bytes, %v", len(flat), ferr)
+		return false
+	}
+	k := 0 // C's first differing byte
+	for k < min(len(ring), len(flat)) && ring[k] == flat[k] {
+		k++
+	}
+	return bytes.Equal(got[:k], want[:k])
 }
 
 // fuzzSeeds adds the decode seeds and the malicious corpus to f, with
@@ -1521,10 +1583,28 @@ func FuzzDecodeAll(f *testing.F) {
 		if errors.Is(derr, ErrDecoderSizeExceeded) {
 			return // the stream has no such limit
 		}
+		wlog := "26" // fuzzLimit
+		if opts&(8|128) != 0 {
+			wlog = "20"
+		}
+		cargs := []string{"-max-window-log", wlog}
+		if opts&1 != 0 {
+			cargs = append(cargs, "-ignore-checksum", "1")
+		}
+		// cref takes one dictionary: the one the first frame selects.
+		// (Input whose frames select different ones is not excused.)
+		var h frameHeader
+		if need, e := getFrameHeaderAdvanced(&h, data); need == 0 && e == 0 {
+			if h.dictID == 0 && opts&32 != 0 {
+				cargs = append(cargs, decDict{"dickens-32k.raw", true}.crefArgs(t)...)
+			} else if h.dictID != 0 && opts&16 != 0 {
+				cargs = append(cargs, decDict{"train-12k.dict", false}.crefArgs(t)...)
+			}
+		}
 		got, serr := readAll(t, d, wholeReader(data), fixedSize(dStreamOutSize), fuzzLimit)
-		checkStreamResult(t, "Read", d.s.dc.fParams.singleSegment, opts&48 != 0, got, serr, want, derr)
+		checkStreamResult(t, "Read", data, cargs, d.s.dc.fParams.singleSegment, opts&48 != 0, got, serr, want, derr)
 		got, serr = writeToAll(t, d, wholeReader(data))
-		checkStreamResult(t, "WriteTo", d.s.dc.fParams.singleSegment, opts&48 != 0, got, serr, want, derr)
+		checkStreamResult(t, "WriteTo", data, cargs, d.s.dc.fParams.singleSegment, opts&48 != 0, got, serr, want, derr)
 	})
 }
 
@@ -1540,19 +1620,20 @@ func FuzzDecoderRead(f *testing.F) {
 		if errors.Is(derr, ErrDecoderSizeExceeded) {
 			return
 		}
+		wargs := []string{"-max-window-log", "26"} // fuzzLimit
 		r := rand.New(rand.NewPCG(chunkSeed, 0))
 		maxChunk := 1 + r.IntN(len(data)+1)
 		maxP := 1 + r.IntN(1<<17)
 		got, serr := readAll(t, d, &chunkReader{b: data, next: func() int { return 1 + r.IntN(maxChunk) }},
 			func() int { return 1 + r.IntN(maxP) }, fuzzLimit)
-		checkStreamResult(t, "Read", d.s.dc.fParams.singleSegment, false, got, serr, want, derr)
+		checkStreamResult(t, "Read", data, wargs, d.s.dc.fParams.singleSegment, false, got, serr, want, derr)
 		got, serr = writeToAll(t, d, &chunkReader{b: data, next: func() int { return 1 + r.IntN(maxChunk) }})
-		checkStreamResult(t, "WriteTo", d.s.dc.fParams.singleSegment, false, got, serr, want, derr)
+		checkStreamResult(t, "WriteTo", data, wargs, d.s.dc.fParams.singleSegment, false, got, serr, want, derr)
 		// Under 128 KiB, from a buffer: DecodeAll's result exactly.
 		got, serr = readAll(t, d, bytes.NewBuffer(data), fixedSize(maxP), fuzzLimit)
 		if len(data) < 128<<10 && (!bytes.Equal(got, want) || serr != derr && (serr == nil || derr == nil || errClass(serr) != errClass(derr))) {
 			t.Fatalf("buffered: %d bytes, %v; DecodeAll %d bytes, %v", len(got), serr, len(want), derr)
 		}
-		checkStreamResult(t, "buffered", d.s.dc.fParams.singleSegment, false, got, serr, want, derr)
+		checkStreamResult(t, "buffered", data, wargs, d.s.dc.fParams.singleSegment, false, got, serr, want, derr)
 	})
 }
