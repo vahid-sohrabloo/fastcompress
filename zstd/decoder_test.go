@@ -20,6 +20,7 @@ import (
 	"time"
 
 	"github.com/vahid-sohrabloo/fastcompress/internal/creftest"
+	"github.com/vahid-sohrabloo/fastcompress/internal/xxhash"
 )
 
 func newTestDecoder(t testing.TB, opts ...DOption) *Decoder {
@@ -1432,8 +1433,9 @@ func TestDecodeTo(t *testing.T) {
 // checksum over them whatever DecodeAll does after that frame.
 func checkStreamResult(t *testing.T, what string, data []byte, cargs []string, singleSegment, dicts bool, got []byte, serr error, want []byte, derr error) {
 	t.Helper()
-	excused := func() bool { return readsBeyondWindow(t, data, cargs, got, serr, want, derr) }
-	if errors.Is(serr, ErrCRCMismatch) && excused() {
+	excused := sync.OnceValue(func() bool { return readsBeyondWindow(t, data, cargs, got, serr, want, derr) })
+	bothSum := errors.Is(derr, ErrCRCMismatch) && bytes.Equal(got, want)
+	if errors.Is(serr, ErrCRCMismatch) && !bothSum && excused() {
 		return
 	}
 	if errors.Is(serr, ErrWindowSizeTooSmall) && !singleSegment {
@@ -1473,12 +1475,14 @@ func checkStreamResult(t *testing.T, what string, data []byte, cargs []string, s
 //   - want and derr are the flat result (bytes, success or failure); after
 //     input cut short, want may stop before the part of a raw block that
 //     arrived (less than blockSizeMax),
-//   - got has the length of C's round buffer result, unless both reject an
-//     offset, which each may do at another point,
+//   - got has the length of C's round buffer result, unless the stream
+//     rejects an offset and C reports corruption (which an offset beyond the
+//     history is), which each may do at another point,
 //   - got fails the checksum exactly when C's round buffer result does,
-//   - got is the flat result up to C's first differing byte.
+//   - in each frame, got is the flat result up to C's first differing byte
+//     there: all of a frame in which C's two do not differ.
 //
-// got's later bytes are not compared.
+// got's later bytes in such a frame are not compared.
 //
 // C's two differ for a match offset beyond the window of a frame that is
 // not single segment. Such an offset is invalid, but not always rejected:
@@ -1491,18 +1495,19 @@ func checkStreamResult(t *testing.T, what string, data []byte, cargs []string, s
 // wrong content size before an empty last block). Such input is not excused.
 func readsBeyondWindow(t testing.TB, data []byte, args []string, got []byte, serr error, want []byte, derr error) bool {
 	t.Helper()
-	cref := func(more ...string) ([]byte, error) {
+	cref := func(in []byte, more ...string) ([]byte, error) {
 		// 1-byte chunks: an error loses none of the output before it.
 		a := append([]string{"dstream", "-chunk-size", "1"}, args...)
-		out, err := creftest.RunPartial(t, data, append(a, more...)...)
+		out, err := creftest.RunPartial(t, in, append(a, more...)...)
 		// Only a decoding result counts, not a failure to run.
 		if err != nil && !strings.Contains(err.Error(), "ERR ") && !strings.Contains(err.Error(), "INCOMPLETE ") {
 			t.Fatal(err)
 		}
 		return out, err
 	}
-	ring, rerr := cref("-out-size", strconv.Itoa(dStreamOutSize))
-	flat, ferr := cref("-out-size", strconv.Itoa(fuzzLimit), "-stable-out", "1")
+	oneBuffer := []string{"-out-size", strconv.Itoa(fuzzLimit), "-stable-out", "1"}
+	ring, rerr := cref(data, "-out-size", strconv.Itoa(dStreamOutSize))
+	flat, ferr := cref(data, oneBuffer...)
 	badSum := rerr != nil && strings.Contains(rerr.Error(), fmt.Sprintf("ERR %d ", dErrChecksumWrong))
 	rejected := errors.Is(serr, ErrWindowSizeTooSmall) && rerr != nil &&
 		strings.Contains(rerr.Error(), fmt.Sprintf("ERR %d ", dErrCorruptionDetected))
@@ -1514,12 +1519,36 @@ func readsBeyondWindow(t testing.TB, data []byte, args []string, got []byte, ser
 		t.Logf("beyond the window, but not excused: C into one buffer gives %d bytes, %v", len(flat), ferr)
 		return false
 	}
-	k := 0 // C's first differing byte
-	for k < min(len(ring), len(flat)) && ring[k] == flat[k] {
-		k++
+	// same reports whether got is flat from start to C's first differing
+	// byte before end.
+	same := func(start, end int) bool {
+		k := start
+		for k < min(end, len(ring)) && ring[k] == flat[k] {
+			k++
+		}
+		k = min(k, len(got))
+		return k <= start || bytes.Equal(got[start:k], flat[start:k])
 	}
-	k = min(k, len(got))
-	return bytes.Equal(got[:k], flat[:k])
+	// Frames share no history: each is compared on its own.
+	start := 0
+	for n := 0; ; {
+		info := findFrameSizeInfo(data[n:])
+		if info.err != 0 {
+			break
+		}
+		if n += info.compressedSize; n >= len(data) {
+			break
+		}
+		out, err := cref(data[:n], oneBuffer...) // where this frame's output ends
+		if err != nil {
+			break
+		}
+		if !same(start, len(out)) {
+			return false
+		}
+		start = len(out)
+	}
+	return same(start, len(flat))
 }
 
 // TestStreamBeyondWindowCheck runs checkStreamResult on a seed of
@@ -1562,6 +1591,13 @@ func TestStreamBeyondWindowCheck(t *testing.T) {
 		t.Fatal("no frame decodes")
 	}
 	small := newTestEncoder(t).EncodeAll([]byte("single segment"), nil)
+	// The frame with a content checksum of what DecodeAll gives.
+	out, err := d.DecodeAll(frame, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	summed := binary.LittleEndian.AppendUint32(slices.Clone(frame), uint32(xxhash.Sum64(out, 0)))
+	summed[4] |= 4
 	// A raw block of 3000 bytes, of which 1500 arrive.
 	cut := append([]byte{3000 << 3 & 0xff, 3000 >> 5, 0}, make([]byte, 1500)...)
 	for _, c := range []struct {
@@ -1573,6 +1609,8 @@ func TestStreamBeyondWindowCheck(t *testing.T) {
 		{"single segment last", slices.Concat(frame, small), nil},
 		{"cut raw block", slices.Concat(seed[:end], cut), io.ErrUnexpectedEOF},
 		{"cut raw block, second frame", slices.Concat(frame, seed[:6], cut), io.ErrUnexpectedEOF},
+		{"checksum, second frame", slices.Concat(summed, small), nil},
+		{"checksum, cut magic", slices.Concat(summed, []byte{0x28}), io.ErrUnexpectedEOF},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			want, derr := d.DecodeAll(c.data, nil)
@@ -1583,8 +1621,21 @@ func TestStreamBeyondWindowCheck(t *testing.T) {
 			if bytes.HasPrefix(got, want) {
 				t.Fatal("the stream's bytes no longer differ")
 			}
-			checkStreamResult(t, "Read", c.data, []string{"-max-window-log", "26"},
-				d.s.dc.fParams.singleSegment, false, got, serr, want, derr)
+			cargs := []string{"-max-window-log", "26"}
+			checkStreamResult(t, "Read", c.data, cargs, d.s.dc.fParams.singleSegment, false, got, serr, want, derr)
+			// A wrong byte is not excused: the first, or the last where
+			// that is in a frame of its own.
+			wrong := []int{0}
+			if c.name == "single segment last" {
+				wrong = append(wrong, len(got)-1)
+			}
+			for _, i := range wrong {
+				bad := slices.Clone(got)
+				bad[i] ^= 1
+				if readsBeyondWindow(t, c.data, cargs, bad, serr, want, derr) {
+					t.Fatalf("wrong byte %d excused", i)
+				}
+			}
 		})
 	}
 }
