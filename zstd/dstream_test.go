@@ -914,8 +914,9 @@ func errClass(err error) string {
 //     (which raw blocks cut by the input can move); DecodeAll keeps all
 //     output and only fails offsets beyond it. The stream may fail such an
 //     offset (ErrWindowSizeTooSmall) where DecodeAll goes on, or read
-//     other bytes there, and then fail the checksum over them
-//     (readsBeyondWindow).
+//     other bytes there, and then fail the checksum over them. Other
+//     bytes are accepted only where C reads them too (readsBeyondWindow),
+//     however decoding ends.
 func FuzzDecompressStream(f *testing.F) {
 	for _, dir := range []string{seedsDir, malDir} {
 		ents, _ := os.ReadDir(dir)
@@ -948,21 +949,21 @@ func FuzzDecompressStream(f *testing.F) {
 		if oe != 0 {
 			oc = oe.toError("decompress")
 		}
-		if oc == io.ErrUnexpectedEOF {
-			if sc == nil || !bytes.HasPrefix(got, want) {
-				t.Fatalf("one-shot %v, stream %v (err %d), %d bytes (one-shot %d)", oc, sc, e, len(got), len(want))
-			}
+		cargs := []string{"-max-window-log", "26"} // limit
+		excused := func() bool { return readsBeyondWindow(t, data, cargs, got, sc, want, oc) }
+		if e == dErrChecksumWrong && excused() {
 			return
 		}
 		if e == dErrOffsetBeyondHistory && !d.fParams.singleSegment {
-			if !bytes.HasPrefix(want, got) {
+			if !bytes.HasPrefix(want, got) && (len(got) > len(want) || !excused()) {
 				t.Fatalf("offset beyond history: stream output is not a prefix of one-shot's")
 			}
 			return
 		}
-		cargs := []string{"-max-window-log", "26"} // limit
-		if !d.fParams.singleSegment && oe == 0 && e == dErrChecksumWrong &&
-			readsBeyondWindow(t, data, cargs, got, sc, want, oc) {
+		if oc == io.ErrUnexpectedEOF {
+			if sc == nil || !bytes.HasPrefix(got, want) && (len(got) < len(want) || !excused()) {
+				t.Fatalf("one-shot %v, stream %v (err %d), %d bytes (one-shot %d)", oc, sc, e, len(got), len(want))
+			}
 			return
 		}
 		sameClass := oc == nil && sc == nil || oc != nil && sc != nil && errClass(oc) == errClass(sc)
@@ -972,8 +973,7 @@ func FuzzDecompressStream(f *testing.F) {
 		if !sameClass && !(oc != nil && sc != nil && (blockOrFrame(oc) || blockOrFrame(sc))) {
 			t.Fatalf("one-shot %v (err %d), stream %v (err %d)", oc, oe, sc, e)
 		}
-		if !bytes.Equal(got, want) && (d.fParams.singleSegment || len(got) != len(want) ||
-			!readsBeyondWindow(t, data, cargs, got, sc, want, oc)) {
+		if !bytes.Equal(got, want) && (len(got) != len(want) || !excused()) {
 			t.Fatalf("outputs differ: stream %d bytes, one-shot %d (%v)", len(got), len(want), oc)
 		}
 	})
