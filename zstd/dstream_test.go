@@ -950,7 +950,7 @@ func FuzzDecompressStream(f *testing.F) {
 			oc = oe.toError("decompress")
 		}
 		cargs := []string{"-max-window-log", "26"} // limit
-		excused := sync.OnceValue(func() bool { return readsBeyondWindow(t, data, cargs, got, sc, want, oc) })
+		excused := memo(func() bool { return readsBeyondWindow(t, data, cargs, got, sc, want, oc) })
 		bothSum := oe == dErrChecksumWrong && bytes.Equal(got, want)
 		if e == dErrChecksumWrong && !bothSum && excused() {
 			return

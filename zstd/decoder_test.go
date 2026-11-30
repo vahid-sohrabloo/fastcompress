@@ -1433,7 +1433,7 @@ func TestDecodeTo(t *testing.T) {
 // checksum over them whatever DecodeAll does after that frame.
 func checkStreamResult(t *testing.T, what string, data []byte, cargs []string, singleSegment, dicts bool, got []byte, serr error, want []byte, derr error) {
 	t.Helper()
-	excused := sync.OnceValue(func() bool { return readsBeyondWindow(t, data, cargs, got, serr, want, derr) })
+	excused := memo(func() bool { return readsBeyondWindow(t, data, cargs, got, serr, want, derr) })
 	bothSum := errors.Is(derr, ErrCRCMismatch) && bytes.Equal(got, want)
 	if errors.Is(serr, ErrCRCMismatch) && !bothSum && excused() {
 		return
@@ -1463,6 +1463,18 @@ func checkStreamResult(t *testing.T, what string, data []byte, cargs []string, s
 	}
 	if !bytes.Equal(got, want) && (len(got) != len(want) || !excused()) {
 		t.Fatalf("%s: outputs differ: stream %d bytes, DecodeAll %d (%v)", what, len(got), len(want), derr)
+	}
+}
+
+// memo returns f, called at most once. (Not sync.OnceValue: f may skip or
+// fail the test, which that turns into a panic.)
+func memo(f func() bool) func() bool {
+	var done, res bool
+	return func() bool {
+		if !done {
+			res, done = f(), true
+		}
+		return res
 	}
 }
 
@@ -1529,7 +1541,8 @@ func readsBeyondWindow(t testing.TB, data []byte, args []string, got []byte, ser
 		k = min(k, len(got))
 		return k <= start || bytes.Equal(got[start:k], flat[start:k])
 	}
-	// Frames share no history: each is compared on its own.
+	// Frames share no history: each is compared on its own, up to the first
+	// that is cut or fails, after which C writes nothing.
 	start := 0
 	for n := 0; ; {
 		info := findFrameSizeInfo(data[n:])
