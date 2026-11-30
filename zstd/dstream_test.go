@@ -914,8 +914,8 @@ func errClass(err error) string {
 //     (which raw blocks cut by the input can move); DecodeAll keeps all
 //     output and only fails offsets beyond it. The stream may fail such an
 //     offset (ErrWindowSizeTooSmall) where DecodeAll goes on, or read
-//     other bytes there than one-shot decoding does, which is accepted
-//     only when C does the same (differsAsC).
+//     other bytes there, and then fail the checksum over them
+//     (readsBeyondWindow).
 func FuzzDecompressStream(f *testing.F) {
 	for _, dir := range []string{seedsDir, malDir} {
 		ents, _ := os.ReadDir(dir)
@@ -960,6 +960,11 @@ func FuzzDecompressStream(f *testing.F) {
 			}
 			return
 		}
+		cargs := []string{"-max-window-log", "26"} // limit
+		if !d.fParams.singleSegment && oe == 0 && e == dErrChecksumWrong &&
+			readsBeyondWindow(t, data, cargs, got, sc, want, oc) {
+			return
+		}
 		sameClass := oc == nil && sc == nil || oc != nil && sc != nil && errClass(oc) == errClass(sc)
 		blockOrFrame := func(err error) bool {
 			return errors.Is(err, ErrFrameSizeExceeded) || errors.Is(err, ErrUnexpectedBlockSize)
@@ -967,8 +972,8 @@ func FuzzDecompressStream(f *testing.F) {
 		if !sameClass && !(oc != nil && sc != nil && (blockOrFrame(oc) || blockOrFrame(sc))) {
 			t.Fatalf("one-shot %v (err %d), stream %v (err %d)", oc, oe, sc, e)
 		}
-		cargs := []string{"-max-window-log", "26"} // limit
-		if !bytes.Equal(got, want) && (d.fParams.singleSegment || !differsAsC(t, data, cargs, got, sc, want, oc)) {
+		if !bytes.Equal(got, want) && (d.fParams.singleSegment || len(got) != len(want) ||
+			!readsBeyondWindow(t, data, cargs, got, sc, want, oc)) {
 			t.Fatalf("outputs differ: stream %d bytes, one-shot %d (%v)", len(got), len(want), oc)
 		}
 	})

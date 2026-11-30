@@ -173,6 +173,7 @@
  *   stderr gets "ERR <ZSTD_getErrorCode> <ZSTD_getErrorName>\n", exit 1.
  *
  * dstream [decompress opts] (-chunks N1,N2,... | -chunk-size N) -out-size M
+ *         [-stable-out 0|1]
  *   The same DCtx setup, then ZSTD_decompressStream with the input fed in the
  *   given chunks (-chunks must sum to the input length; a 0 is one call with
  *   empty input; -chunk-size N cuts the input into N-byte chunks, the last one
@@ -184,6 +185,10 @@
  *   output returned > 0) stderr gets "INCOMPLETE <that value>\n", exit 1.
  *   ZSTD_decompressStream not moving input or output while input is left
  *   is a cref failure ("cref: dstream: ... no progress", exit 1), never a spin.
+ *   -stable-out 1 sets ZSTD_d_stableOutBuffer: one output buffer of M bytes
+ *   for all the output (M must hold it), so C reads matches from the earlier
+ *   output itself, as in decompress, instead of from its round buffer, and
+ *   still writes the output of the calls before an error.
  *   NOTE: C applies ZSTD_d_windowLogMax only here, never in decompress.
  *   NOTE (decompress vs dstream on short input):
  *     empty input:  both succeed with empty output (no frames);
@@ -290,7 +295,7 @@ typedef struct {
     const char *sizes, *levels, *checksums, *windowLogs, *saltOut;
     long long pledgedSize; /* -1: not given */
     size_t chunkSize, flushEvery;
-    int maxWindowLog, ignoreChecksum, variant;
+    int maxWindowLog, ignoreChecksum, variant, stableOut;
     size_t outSize;
     unsigned dictID;
     const char* contentFile;
@@ -362,6 +367,7 @@ static void parseOpts(int argc, char** argv, Opts* o, int defaultPledged) {
         else if (!strcmp(a, "-max-window-log")) o->maxWindowLog = atoi(v);
         else if (!strcmp(a, "-ignore-checksum")) o->ignoreChecksum = atoi(v);
         else if (!strcmp(a, "-out-size"))   o->outSize = (size_t)strtoull(v, NULL, 10);
+        else if (!strcmp(a, "-stable-out")) o->stableOut = atoi(v);
         else if (!strcmp(a, "-variant"))    o->variant = atoi(v);
         else if (!strcmp(a, "-dict-id"))    o->dictID = (unsigned)strtoul(v, NULL, 10);
         else if (!strcmp(a, "-content"))    o->contentFile = v;
@@ -790,8 +796,13 @@ static int cmdDStream(const Opts* o, const unsigned char* src, size_t n) {
     if (!o->outSize) die("dstream needs -out-size");
     if (!o->chunks == !o->chunkSize) die("dstream needs one of -chunks and -chunk-size");
     ZSTD_DCtx* d = newDCtx(o);
+    if (o->stableOut) {
+        size_t r = ZSTD_DCtx_setParameter(d, ZSTD_d_stableOutBuffer, ZSTD_bm_stable);
+        if (ZSTD_isError(r)) dieErr(r);
+    }
     unsigned char* buf = malloc(o->outSize);
     if (!buf) die("oom");
+    ZSTD_outBuffer ob = { buf, o->outSize, 0 }; /* stable: pos only advances */
     char* cs = o->chunks ? strdup(o->chunks) : NULL;
     char* save = NULL;
     char* t = cs ? strtok_r(cs, ",", &save) : NULL;
@@ -808,16 +819,15 @@ static int cmdDStream(const Opts* o, const unsigned char* src, size_t n) {
             sz = n - pos < o->chunkSize ? n - pos : o->chunkSize;
         }
         ZSTD_inBuffer ib = { src + pos, sz, 0 };
-        ZSTD_outBuffer ob;
         do {
-            ob.dst = buf; ob.size = o->outSize; ob.pos = 0;
-            size_t in0 = ib.pos;
+            if (!o->stableOut) ob.pos = 0;
+            size_t in0 = ib.pos, out0 = ob.pos;
             size_t r = ZSTD_decompressStream(d, &ob, &ib);
-            writeAll(buf, ob.pos);
+            writeAll(buf + out0, ob.pos - out0);
             if (ZSTD_isError(r)) dieErr(r);
-            if (ib.pos != in0 || ob.pos) last = r; /* a call without progress (e.g. after a frame end) says nothing */
+            if (ib.pos != in0 || ob.pos != out0) last = r; /* a call without progress (e.g. after a frame end) says nothing */
             else if (ib.pos < ib.size) die("dstream: ZSTD_decompressStream made no progress"); /* never spin */
-        } while (ib.pos < ib.size || ob.pos == ob.size);
+        } while (ib.pos < ib.size || (!o->stableOut && ob.pos == ob.size));
         pos += sz;
     }
     if (pos != n) die("chunks do not cover input length");
