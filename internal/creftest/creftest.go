@@ -72,13 +72,25 @@ func Run(t testing.TB, in []byte, args ...string) []byte {
 // or an error with its stderr when it exits non-zero.
 func RunErr(t testing.TB, in []byte, args ...string) ([]byte, error) {
 	t.Helper()
+	out, err := RunPartial(t, in, args...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+// RunPartial is RunErr that also returns, on error, what cref wrote to
+// stdout before it failed (dstream: the output of the calls before the
+// error).
+func RunPartial(t testing.TB, in []byte, args ...string) ([]byte, error) {
+	t.Helper()
 	cmd := exec.Command(Bin(t), args...)
 	cmd.Stdin = bytes.NewReader(in)
 	var out, stderr bytes.Buffer
 	cmd.Stdout = &out
 	cmd.Stderr = &stderr
 	if err := cmd.Run(); err != nil {
-		return nil, fmt.Errorf("cref %v: %w: %s", args, err, stderr.String())
+		return out.Bytes(), fmt.Errorf("cref %v: %w: %s", args, err, stderr.String())
 	}
 	return out.Bytes(), nil
 }
