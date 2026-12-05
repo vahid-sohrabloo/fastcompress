@@ -2,7 +2,8 @@
 
 #include "textflag.h"
 
-// Shared by both functions (as zstd_lazy_dubt_amd64.s): R0 bt, R1 b, R2 ip, R3 iend,
+// Shared by insertDUBT1Asm, dubtSearchAsm and the inline loops of
+// dubtFindBestMatchAsm (as zstd_lazy_dubt_amd64.s): R0 bt, R1 b, R2 ip, R3 iend,
 // R4 b+ip, R5 commonLengthSmaller, R6 commonLengthLarger, R7 smallerPtr,
 // R8 largerPtr, R9 matchIndex, R10 nbCompares, R11 nextPtr, R12 btMask,
 // R13 baseIdx, R14 btLow, R15 windowLow, R16/R17/R19/R20 scratch.
@@ -67,6 +68,102 @@ cdone:
 	ADD   R16<<3, R0, R7; \
 	ADD   $4, R7, R8
 
+// DUBTINSERT and DUBTSEARCH: the loops of insertDUBT1Asm and dubtSearchAsm
+// (see them), also run inline by dubtFindBestMatchAsm. Registers as above. The L arguments
+// are labels; each loop ends by jumping to (or falling through to) Lend.
+#define DUBTINSERT(Lloop, Lend, Lbad, Lsmallstop, Llarger, Llargestop, Lcnt8, Lcdiff, Lctail, Lcdone) \
+Lloop: \
+	CBZW  R10, Lend \
+	CMPW  R15, R9 \
+	BLS   Lend \
+	MATCHLEN(Lbad, Lcnt8, Lcdiff, Lctail, Lcdone) \
+	ADD   R2, R16, R19 \
+	CMP   R3, R19 \
+	BEQ   Lend \
+	MOVBU (R17)(R16), R19 \
+	MOVBU (R4)(R16), R20 \
+	CMPW  R20, R19 \
+	BHS   Llarger \
+	MOVW  R9, (R7) \
+	MOVD  R16, R5 \
+	CMPW  R14, R9 \
+	BLS   Lsmallstop \
+	ADD   $4, R11, R7 \
+	MOVWU 4(R11), R9 \
+	SUBW  $1, R10 \
+	B     Lloop \
+Lsmallstop: \
+	ADD $8, RSP, R7 \
+	B   Lend \
+Llarger: \
+	MOVW  R9, (R8) \
+	MOVD  R16, R6 \
+	CMPW  R14, R9 \
+	BLS   Llargestop \
+	MOVD  R11, R8 \
+	MOVWU (R11), R9 \
+	SUBW  $1, R10 \
+	B     Lloop \
+Llargestop: \
+	ADD $8, RSP, R8
+
+#define DUBTSEARCH(Lloop, Lend, Lbad, Lendok, Lnobest, Lnotbetter, Lsmallstop, Llarger, Llargestop, Lcnt8, Lcdiff, Lctail, Lcdone) \
+Lloop: \
+	CBZW  R10, Lend \
+	CMPW  R15, R9 \
+	BLS   Lend \
+	MATCHLEN(Lbad, Lcnt8, Lcdiff, Lctail, Lcdone) \
+	CMP   R21, R16 \
+	BLE   Lnotbetter \
+	SUBW  R9, R23, R19 \
+	CMP   R19, R16 \
+	BLS   Lendok \
+	ADDW  R16, R9, R23 \
+Lendok: \
+	SUBW  R9, R24, R19 \
+	ADDW  $1, R19 \
+	CLZW  R19, R19 \
+	CLZW  R22, R20 \
+	SUB   R19, R20, R19 \
+	SUB   R21, R16, R20 \
+	LSL   $2, R20 \
+	CMP   R19, R20 \
+	BLE   Lnobest \
+	MOVD  R16, R21 \
+	SUBW  R9, R24, R22 \
+	ADDW  $3, R22 \
+Lnobest: \
+	ADD   R2, R16, R19 \
+	CMP   R3, R19 \
+	BEQ   Lend \
+Lnotbetter: \
+	MOVBU (R17)(R16), R19 \
+	MOVBU (R4)(R16), R20 \
+	CMPW  R20, R19 \
+	BHS   Llarger \
+	MOVW  R9, (R7) \
+	MOVD  R16, R5 \
+	CMPW  R14, R9 \
+	BLS   Lsmallstop \
+	ADD   $4, R11, R7 \
+	MOVWU 4(R11), R9 \
+	SUBW  $1, R10 \
+	B     Lloop \
+Lsmallstop: \
+	ADD $8, RSP, R7 \
+	B   Lend \
+Llarger: \
+	MOVW  R9, (R8) \
+	MOVD  R16, R6 \
+	CMPW  R14, R9 \
+	BLS   Llargestop \
+	MOVD  R11, R8 \
+	MOVWU (R11), R9 \
+	SUBW  $1, R10 \
+	B     Lloop \
+Llargestop: \
+	ADD $8, RSP, R8
+
 // func insertDUBT1Asm(bt *uint32, b *byte, ip, iend int, curr, baseIdx, btMask, nbCompares, btLow, windowLow uint32) bool
 //
 // C: zstd_lazy.c:ZSTD_insertDUBT1 (noDict).
@@ -77,44 +174,7 @@ TEXT ·insertDUBT1Asm(SB), NOSPLIT, $16-57
 	MOVD  $1, R16
 	MOVB  R16, ret+56(FP)
 
-iloop:
-	CBZW  R10, iend
-	CMPW  R15, R9
-	BLS   iend
-	MATCHLEN(ibad, icnt8, icdiff, ictail, icdone)
-	ADD   R2, R16, R19
-	CMP   R3, R19
-	BEQ   iend                  // equal: no way to know if inf or sup
-	MOVBU (R17)(R16), R19
-	MOVBU (R4)(R16), R20
-	CMPW  R20, R19
-	BHS   ilarger
-	// match is smaller than current
-	MOVW  R9, (R7)
-	MOVD  R16, R5
-	CMPW  R14, R9
-	BLS   ismallstop
-	ADD   $4, R11, R7
-	MOVWU 4(R11), R9
-	SUBW  $1, R10
-	B     iloop
-
-ismallstop:
-	ADD $8, RSP, R7
-	B   iend
-
-ilarger:
-	MOVW  R9, (R8)
-	MOVD  R16, R6
-	CMPW  R14, R9
-	BLS   ilargestop
-	MOVD  R11, R8
-	MOVWU (R11), R9
-	SUBW  $1, R10
-	B     iloop
-
-ilargestop:
-	ADD $8, RSP, R8
+	DUBTINSERT(iloop, iend, ibad, ismallstop, ilarger, ilargestop, icnt8, icdiff, ictail, icdone)
 
 iend:
 	MOVW ZR, (R8)
@@ -138,70 +198,7 @@ TEXT ·dubtSearchAsm(SB), NOSPLIT, $16-80
 	MOVWU curr+32(FP), R24
 	ADDW  $9, R24, R23          // matchEndIdx = curr + 8 + 1
 
-sloop:
-	CBZW  R10, send
-	CMPW  R15, R9
-	BLS   send
-	MATCHLEN(sbad, scnt8, scdiff, sctail, scdone)
-	CMP   R21, R16
-	BLE   snotbetter
-	// if matchLength > matchEndIdx - matchIndex: matchEndIdx = matchIndex + matchLength
-	SUBW  R9, R23, R19
-	CMP   R19, R16
-	BLS   sendok
-	ADDW  R16, R9, R23
-
-sendok:
-	// if 4*(matchLength-bestLength) > highbit32(curr-matchIndex+1) - highbit32(offBase)
-	// (highbit32(x) = 31 - clz32(x), so the right side is clz(offBase) - clz(curr-matchIndex+1))
-	SUBW  R9, R24, R19
-	ADDW  $1, R19
-	CLZW  R19, R19
-	CLZW  R22, R20
-	SUB   R19, R20, R19
-	SUB   R21, R16, R20
-	LSL   $2, R20
-	CMP   R19, R20
-	BLE   snobest
-	MOVD  R16, R21
-	SUBW  R9, R24, R22
-	ADDW  $3, R22
-
-snobest:
-	ADD   R2, R16, R19
-	CMP   R3, R19
-	BEQ   send
-
-snotbetter:
-	MOVBU (R17)(R16), R19
-	MOVBU (R4)(R16), R20
-	CMPW  R20, R19
-	BHS   slarger
-	MOVW  R9, (R7)
-	MOVD  R16, R5
-	CMPW  R14, R9
-	BLS   ssmallstop
-	ADD   $4, R11, R7
-	MOVWU 4(R11), R9
-	SUBW  $1, R10
-	B     sloop
-
-ssmallstop:
-	ADD $8, RSP, R7
-	B   send
-
-slarger:
-	MOVW  R9, (R8)
-	MOVD  R16, R6
-	CMPW  R14, R9
-	BLS   slargestop
-	MOVD  R11, R8
-	MOVWU (R11), R9
-	SUBW  $1, R10
-	B     sloop
-
-slargestop:
-	ADD $8, RSP, R8
+	DUBTSEARCH(sloop, send, sbad, sendok, snobest, snotbetter, ssmallstop, slarger, slargestop, scnt8, scdiff, sctail, scdone)
 
 send:
 	MOVW ZR, (R8)
@@ -893,7 +890,7 @@ batch:
 	MOVD  BP_BT(R25), R0
 	MOVWU BP_BTMASK(R25), R12
 	ANDW  R12, R21, R6
-	ADD   R6<<3, R0, R7         // smallerPtr = &bt[2*(curr&btMask)]
+	ADD   R6<<3, R0, R7         // smallerPtr = &bt[2*(candidate&btMask)]
 	MOVWU 4(R7), R6
 	MOVW  R6, 132(RSP)
 	MOVWU 104(RSP), R6
@@ -919,44 +916,7 @@ bwlok:
 	MOVWU (R7), R9              // matchIndex = *smallerPtr
 	MOVWU 120(RSP), R10
 
-biloop:
-	CBZW  R10, biend
-	CMPW  R15, R9
-	BLS   biend
-	MATCHLEN(bad, icnt8, icdiff, ictail, icdone)
-	ADD   R2, R16, R19
-	CMP   R3, R19
-	BEQ   biend                  // equal: no way to know if inf or sup
-	MOVBU (R17)(R16), R19
-	MOVBU (R4)(R16), R20
-	CMPW  R20, R19
-	BHS   bilarger
-	// match is smaller than current
-	MOVW  R9, (R7)
-	MOVD  R16, R5
-	CMPW  R14, R9
-	BLS   bismallstop
-	ADD   $4, R11, R7
-	MOVWU 4(R11), R9
-	SUBW  $1, R10
-	B     biloop
-
-bismallstop:
-	ADD $8, RSP, R7
-	B   biend
-
-bilarger:
-	MOVW  R9, (R8)
-	MOVD  R16, R6
-	CMPW  R14, R9
-	BLS   bilargestop
-	MOVD  R11, R8
-	MOVWU (R11), R9
-	SUBW  $1, R10
-	B     biloop
-
-bilargestop:
-	ADD $8, RSP, R8
+	DUBTINSERT(biloop, biend, bad, bismallstop, bilarger, bilargestop, bicnt8, bicdiff, bictail, bicdone)
 
 biend:
 	MOVW  ZR, (R8)
@@ -995,70 +955,7 @@ search:
 	MOVD  $999999999, R22       // offBaseNotFound
 	ADDW  $9, R24, R23          // matchEndIdx = curr + 8 + 1
 
-fsloop:
-	CBZW  R10, fsend
-	CMPW  R15, R9
-	BLS   fsend
-	MATCHLEN(bad, scnt8, scdiff, sctail, scdone)
-	CMP   R21, R16
-	BLE   fsnotbetter
-	// if matchLength > matchEndIdx - matchIndex: matchEndIdx = matchIndex + matchLength
-	SUBW  R9, R23, R19
-	CMP   R19, R16
-	BLS   fsendok
-	ADDW  R16, R9, R23
-
-fsendok:
-	// if 4*(matchLength-bestLength) > highbit32(curr-matchIndex+1) - highbit32(offBase)
-	// (highbit32(x) = 31 - clz32(x), so the right side is clz(offBase) - clz(curr-matchIndex+1))
-	SUBW  R9, R24, R19
-	ADDW  $1, R19
-	CLZW  R19, R19
-	CLZW  R22, R20
-	SUB   R19, R20, R19
-	SUB   R21, R16, R20
-	LSL   $2, R20
-	CMP   R19, R20
-	BLE   fsnobest
-	MOVD  R16, R21
-	SUBW  R9, R24, R22
-	ADDW  $3, R22
-
-fsnobest:
-	ADD   R2, R16, R19
-	CMP   R3, R19
-	BEQ   fsend
-
-fsnotbetter:
-	MOVBU (R17)(R16), R19
-	MOVBU (R4)(R16), R20
-	CMPW  R20, R19
-	BHS   fslarger
-	MOVW  R9, (R7)
-	MOVD  R16, R5
-	CMPW  R14, R9
-	BLS   fssmallstop
-	ADD   $4, R11, R7
-	MOVWU 4(R11), R9
-	SUBW  $1, R10
-	B     fsloop
-
-fssmallstop:
-	ADD $8, RSP, R7
-	B   fsend
-
-fslarger:
-	MOVW  R9, (R8)
-	MOVD  R16, R6
-	CMPW  R14, R9
-	BLS   fslargestop
-	MOVD  R11, R8
-	MOVWU (R11), R9
-	SUBW  $1, R10
-	B     fsloop
-
-fslargestop:
-	ADD $8, RSP, R8
+	DUBTSEARCH(fsloop, fsend, bad, fsendok, fsnobest, fsnotbetter, fssmallstop, fslarger, fslargestop, fscnt8, fscdiff, fsctail, fscdone)
 
 fsend:
 	MOVW  ZR, (R8)

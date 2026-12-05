@@ -2,7 +2,8 @@
 
 #include "textflag.h"
 
-// Shared by both functions: DI bt, SI b, R8 ip, R9 iend, BX b+ip,
+// Shared by insertDUBT1Asm, dubtSearchAsm and the inline loops of
+// dubtFindBestMatchAsm: DI bt, SI b, R8 ip, R9 iend, BX b+ip,
 // R10 commonLengthSmaller, R11 commonLengthLarger, R12 smallerPtr,
 // R13 largerPtr, R14 matchIndex, R15 nbCompares, AX/CX/DX scratch.
 // Frame: 0(SP) dummy32, 8(SP) nextPtr.
@@ -49,6 +50,115 @@ ctail: \
 	JMP   ctail; \
 cdone:
 
+// DUBTINSERT and DUBTSEARCH: the loops of insertDUBT1Asm and dubtSearchAsm
+// (see them), also run inline by dubtFindBestMatchAsm. pwl windowLow, pbl btLow, pbm btMask, pbi baseIdx, pcu curr
+// (search only): operands. The L arguments
+// are labels; each loop ends by jumping to (or falling through to) Lend.
+#define DUBTINSERT(pwl, pbl, pbm, pbi, Lloop, Lend, Lbad, Lsmallstop, Llarger, Llargestop, Lcnt8, Lcdiff, Lctail, Lcdone) \
+Lloop: \
+	TESTL R15, R15 \
+	JEQ   Lend \
+	CMPL  R14, pwl \
+	JLS   Lend \
+	MATCHLEN(pbm, pbi, Lbad, Lcnt8, Lcdiff, Lctail, Lcdone) \
+	LEAQ  (R8)(DX*1), AX \
+	CMPQ  AX, R9 \
+	JEQ   Lend \
+	LEAQ  (SI)(CX*1), AX \
+	MOVBLZX (AX)(DX*1), AX \
+	CMPB  AX, (BX)(DX*1) \
+	JAE   Llarger \
+	MOVL  R14, (R12) \
+	MOVQ  DX, R10 \
+	CMPL  R14, pbl \
+	JLS   Lsmallstop \
+	MOVQ  8(SP), AX \
+	LEAQ  4(AX), R12 \
+	MOVL  4(AX), R14 \
+	DECL  R15 \
+	JMP   Lloop \
+Lsmallstop: \
+	LEAQ 0(SP), R12 \
+	JMP  Lend \
+Llarger: \
+	MOVL R14, (R13) \
+	MOVQ DX, R11 \
+	CMPL R14, pbl \
+	JLS  Llargestop \
+	MOVQ 8(SP), R13 \
+	MOVL (R13), R14 \
+	DECL R15 \
+	JMP  Lloop \
+Llargestop: \
+	LEAQ 0(SP), R13
+
+#define DUBTSEARCH(pwl, pbl, pbm, pbi, pcu, Lloop, Lend, Lbad, Lendok, Lnobest, Lnotbetter, Lsmallstop, Llarger, Llargestop, Lcnt8, Lcdiff, Lctail, Lcdone) \
+Lloop: \
+	TESTL R15, R15 \
+	JEQ   Lend \
+	CMPL  R14, pwl \
+	JLS   Lend \
+	MATCHLEN(pbm, pbi, Lbad, Lcnt8, Lcdiff, Lctail, Lcdone) \
+	CMPQ  DX, 16(SP) \
+	JLE   Lnotbetter \
+	MOVL  28(SP), AX \
+	SUBL  R14, AX \
+	CMPQ  DX, AX \
+	JLS   Lendok \
+	LEAL  (R14)(DX*1), AX \
+	MOVL  AX, 28(SP) \
+Lendok: \
+	MOVL  pcu, AX \
+	SUBL  R14, AX \
+	INCL  AX \
+	BSRL  AX, AX \
+	BSRL  24(SP), CX \
+	SUBQ  CX, AX \
+	MOVQ  DX, CX \
+	SUBQ  16(SP), CX \
+	SHLQ  $2, CX \
+	CMPQ  CX, AX \
+	JLE   Lnobest \
+	MOVQ  DX, 16(SP) \
+	MOVL  pcu, AX \
+	SUBL  R14, AX \
+	ADDL  $3, AX \
+	MOVL  AX, 24(SP) \
+Lnobest: \
+	MOVL  R14, CX \
+	SUBL  pbi, CX \
+	LEAQ  (R8)(DX*1), AX \
+	CMPQ  AX, R9 \
+	JEQ   Lend \
+Lnotbetter: \
+	LEAQ  (SI)(CX*1), AX \
+	MOVBLZX (AX)(DX*1), AX \
+	CMPB  AX, (BX)(DX*1) \
+	JAE   Llarger \
+	MOVL  R14, (R12) \
+	MOVQ  DX, R10 \
+	CMPL  R14, pbl \
+	JLS   Lsmallstop \
+	MOVQ  8(SP), AX \
+	LEAQ  4(AX), R12 \
+	MOVL  4(AX), R14 \
+	DECL  R15 \
+	JMP   Lloop \
+Lsmallstop: \
+	LEAQ 0(SP), R12 \
+	JMP  Lend \
+Llarger: \
+	MOVL R14, (R13) \
+	MOVQ DX, R11 \
+	CMPL R14, pbl \
+	JLS  Llargestop \
+	MOVQ 8(SP), R13 \
+	MOVL (R13), R14 \
+	DECL R15 \
+	JMP  Lloop \
+Llargestop: \
+	LEAQ 0(SP), R13
+
 // func insertDUBT1Asm(bt *uint32, b *byte, ip, iend int, curr, baseIdx, btMask, nbCompares, btLow, windowLow uint32) bool
 //
 // C: zstd_lazy.c:ZSTD_insertDUBT1 (noDict).
@@ -68,46 +178,7 @@ TEXT ·insertDUBT1Asm(SB), NOSPLIT, $16-57
 	MOVL nbCompares+44(FP), R15
 	MOVB $1, ret+56(FP)
 
-iloop:
-	TESTL R15, R15
-	JEQ   iend
-	CMPL  R14, windowLow+52(FP)
-	JLS   iend
-	MATCHLEN(btMask+40(FP), baseIdx+36(FP), ibad, icnt8, icdiff, ictail, icdone)
-	LEAQ  (R8)(DX*1), AX
-	CMPQ  AX, R9
-	JEQ   iend                  // equal: no way to know if inf or sup
-	LEAQ  (SI)(CX*1), AX
-	MOVBLZX (AX)(DX*1), AX
-	CMPB  AX, (BX)(DX*1)
-	JAE   ilarger
-	// match is smaller than current
-	MOVL  R14, (R12)
-	MOVQ  DX, R10
-	CMPL  R14, btLow+48(FP)
-	JLS   ismallstop
-	MOVQ  8(SP), AX
-	LEAQ  4(AX), R12
-	MOVL  4(AX), R14
-	DECL  R15
-	JMP   iloop
-
-ismallstop:
-	LEAQ 0(SP), R12
-	JMP  iend
-
-ilarger:
-	MOVL R14, (R13)
-	MOVQ DX, R11
-	CMPL R14, btLow+48(FP)
-	JLS  ilargestop
-	MOVQ 8(SP), R13
-	MOVL (R13), R14
-	DECL R15
-	JMP  iloop
-
-ilargestop:
-	LEAQ 0(SP), R13
+	DUBTINSERT(windowLow+52(FP), btLow+48(FP), btMask+40(FP), baseIdx+36(FP), iloop, iend, ibad, ismallstop, ilarger, ilargestop, icnt8, icdiff, ictail, icdone)
 
 iend:
 	MOVL $0, (R13)
@@ -142,80 +213,7 @@ TEXT ·dubtSearchAsm(SB), NOSPLIT, $32-80
 	ADDL $9, AX
 	MOVL AX, 28(SP)             // matchEndIdx = curr + 8 + 1
 
-sloop:
-	TESTL R15, R15
-	JEQ   send
-	CMPL  R14, windowLow+52(FP)
-	JLS   send
-	MATCHLEN(btMask+40(FP), baseIdx+36(FP), sbad, scnt8, scdiff, sctail, scdone)
-	CMPQ  DX, 16(SP)
-	JLE   snotbetter
-	// if matchLength > matchEndIdx - matchIndex: matchEndIdx = matchIndex + matchLength
-	MOVL  28(SP), AX
-	SUBL  R14, AX
-	CMPQ  DX, AX
-	JLS   sendok
-	LEAL  (R14)(DX*1), AX
-	MOVL  AX, 28(SP)
-
-sendok:
-	// if 4*(matchLength-bestLength) > highbit32(curr-matchIndex+1) - highbit32(offBase)
-	MOVL  curr+32(FP), AX
-	SUBL  R14, AX
-	INCL  AX
-	BSRL  AX, AX
-	BSRL  24(SP), CX
-	SUBQ  CX, AX                // (CX/AX are 32-bit results, zero-extended)
-	MOVQ  DX, CX
-	SUBQ  16(SP), CX
-	SHLQ  $2, CX
-	CMPQ  CX, AX
-	JLE   snobest
-	MOVQ  DX, 16(SP)
-	MOVL  curr+32(FP), AX
-	SUBL  R14, AX
-	ADDL  $3, AX
-	MOVL  AX, 24(SP)
-
-snobest:
-	// re-derive CX (match position), clobbered above
-	MOVL  R14, CX
-	SUBL  baseIdx+36(FP), CX
-	LEAQ  (R8)(DX*1), AX
-	CMPQ  AX, R9
-	JEQ   send
-
-snotbetter:
-	LEAQ  (SI)(CX*1), AX
-	MOVBLZX (AX)(DX*1), AX
-	CMPB  AX, (BX)(DX*1)
-	JAE   slarger
-	MOVL  R14, (R12)
-	MOVQ  DX, R10
-	CMPL  R14, btLow+48(FP)
-	JLS   ssmallstop
-	MOVQ  8(SP), AX
-	LEAQ  4(AX), R12
-	MOVL  4(AX), R14
-	DECL  R15
-	JMP   sloop
-
-ssmallstop:
-	LEAQ 0(SP), R12
-	JMP  send
-
-slarger:
-	MOVL R14, (R13)
-	MOVQ DX, R11
-	CMPL R14, btLow+48(FP)
-	JLS  slargestop
-	MOVQ 8(SP), R13
-	MOVL (R13), R14
-	DECL R15
-	JMP  sloop
-
-slargestop:
-	LEAQ 0(SP), R13
+	DUBTSEARCH(windowLow+52(FP), btLow+48(FP), btMask+40(FP), baseIdx+36(FP), curr+32(FP), sloop, send, sbad, sendok, snobest, snotbetter, ssmallstop, slarger, slargestop, scnt8, scdiff, sctail, scdone)
 
 send:
 	MOVL $0, (R13)
@@ -975,50 +973,12 @@ bwlok:
 	XORL R11, R11
 	MOVL DX, AX
 	ANDL 136(SP), AX
-	LEAQ (DI)(AX*8), R12        // smallerPtr = &bt[2*(curr&btMask)]
+	LEAQ (DI)(AX*8), R12        // smallerPtr = &bt[2*(candidate&btMask)]
 	LEAQ 4(R12), R13            // largerPtr
 	MOVL (R12), R14             // matchIndex = *smallerPtr
 	MOVL 120(SP), R15
 
-biloop:
-	TESTL R15, R15
-	JEQ   biend
-	CMPL  R14, 144(SP)
-	JLS   biend
-	MATCHLEN(136(SP), 140(SP), bad, bicnt8, bicdiff, bictail, bicdone)
-	LEAQ  (R8)(DX*1), AX
-	CMPQ  AX, R9
-	JEQ   biend                 // equal: no way to know if inf or sup
-	LEAQ  (SI)(CX*1), AX
-	MOVBLZX (AX)(DX*1), AX
-	CMPB  AX, (BX)(DX*1)
-	JAE   bilarger
-	MOVL  R14, (R12)
-	MOVQ  DX, R10
-	CMPL  R14, 108(SP)
-	JLS   bismallstop
-	MOVQ  8(SP), AX
-	LEAQ  4(AX), R12
-	MOVL  4(AX), R14
-	DECL  R15
-	JMP   biloop
-
-bismallstop:
-	LEAQ 0(SP), R12
-	JMP  biend
-
-bilarger:
-	MOVL R14, (R13)
-	MOVQ DX, R11
-	CMPL R14, 108(SP)
-	JLS  bilargestop
-	MOVQ 8(SP), R13
-	MOVL (R13), R14
-	DECL R15
-	JMP  biloop
-
-bilargestop:
-	LEAQ 0(SP), R13
+	DUBTINSERT(144(SP), 108(SP), 136(SP), 140(SP), biloop, biend, bad, bismallstop, bilarger, bilargestop, bicnt8, bicdiff, bictail, bicdone)
 
 biend:
 	MOVL $0, (R13)
@@ -1052,80 +1012,7 @@ search:
 	ADDL $9, DX
 	MOVL DX, 28(SP)             // matchEndIdx = curr + 8 + 1
 
-fsloop:
-	TESTL R15, R15
-	JEQ   fsend
-	CMPL  R14, 124(SP)
-	JLS   fsend
-	MATCHLEN(136(SP), 140(SP), bad, fscnt8, fscdiff, fsctail, fscdone)
-	CMPQ  DX, 16(SP)
-	JLE   fsnotbetter
-	// if matchLength > matchEndIdx - matchIndex: matchEndIdx = matchIndex + matchLength
-	MOVL  28(SP), AX
-	SUBL  R14, AX
-	CMPQ  DX, AX
-	JLS   fsendok
-	LEAL  (R14)(DX*1), AX
-	MOVL  AX, 28(SP)
-
-fsendok:
-	// if 4*(matchLength-bestLength) > highbit32(curr-matchIndex+1) - highbit32(offBase)
-	MOVL  104(SP), AX
-	SUBL  R14, AX
-	INCL  AX
-	BSRL  AX, AX
-	BSRL  24(SP), CX
-	SUBQ  CX, AX                // (CX/AX are 32-bit results, zero-extended)
-	MOVQ  DX, CX
-	SUBQ  16(SP), CX
-	SHLQ  $2, CX
-	CMPQ  CX, AX
-	JLE   fsnobest
-	MOVQ  DX, 16(SP)
-	MOVL  104(SP), AX
-	SUBL  R14, AX
-	ADDL  $3, AX
-	MOVL  AX, 24(SP)
-
-fsnobest:
-	// re-derive CX (match position), clobbered above
-	MOVL  R14, CX
-	SUBL  140(SP), CX
-	LEAQ  (R8)(DX*1), AX
-	CMPQ  AX, R9
-	JEQ   fsend
-
-fsnotbetter:
-	LEAQ  (SI)(CX*1), AX
-	MOVBLZX (AX)(DX*1), AX
-	CMPB  AX, (BX)(DX*1)
-	JAE   fslarger
-	MOVL  R14, (R12)
-	MOVQ  DX, R10
-	CMPL  R14, 128(SP)
-	JLS   fssmallstop
-	MOVQ  8(SP), AX
-	LEAQ  4(AX), R12
-	MOVL  4(AX), R14
-	DECL  R15
-	JMP   fsloop
-
-fssmallstop:
-	LEAQ 0(SP), R12
-	JMP  fsend
-
-fslarger:
-	MOVL R14, (R13)
-	MOVQ DX, R11
-	CMPL R14, 128(SP)
-	JLS  fslargestop
-	MOVQ 8(SP), R13
-	MOVL (R13), R14
-	DECL R15
-	JMP  fsloop
-
-fslargestop:
-	LEAQ 0(SP), R13
+	DUBTSEARCH(124(SP), 128(SP), 136(SP), 140(SP), 104(SP), fsloop, fsend, bad, fsendok, fsnobest, fsnotbetter, fssmallstop, fslarger, fslargestop, fscnt8, fscdiff, fsctail, fscdone)
 
 fsend:
 	MOVL  $0, (R13)
