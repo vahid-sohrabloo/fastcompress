@@ -69,8 +69,17 @@ cdone:
 	ADD   $4, R7, R8
 
 // DUBTINSERT and DUBTSEARCH: the loops of insertDUBT1Asm and dubtSearchAsm
-// (see them), also run inline by dubtFindBestMatchAsm. Registers as above. The L arguments
-// are labels; each loop ends by jumping to (or falling through to) Lend.
+// (see them), also run inline by dubtFindBestMatchAsm, in the registers
+// above; the L arguments are labels. Each loop ends by jumping to (or
+// falling through to) Lend. A macro body cannot hold comments, so its steps
+// are described here.
+//
+// Both: after MATCHLEN, a match reaching iend stops the walk (equal: no way
+// to know if inf or sup); otherwise the byte after the common part decides
+// whether the candidate is smaller than the current position (link it
+// through smallerPtr, follow its larger child) or larger (link it through
+// largerPtr, follow its smaller child), and the walk stops (pointer to the
+// dummy32 slot) when the candidate is at or below btLow.
 #define DUBTINSERT(Lloop, Lend, Lbad, Lsmallstop, Llarger, Llargestop, Lcnt8, Lcdiff, Lctail, Lcdone) \
 Lloop: \
 	CBZW  R10, Lend \
@@ -107,6 +116,14 @@ Llarger: \
 Llargestop: \
 	ADD $8, RSP, R8
 
+// DUBTSEARCH (R21 bestLength, R22 offBase, R23 matchEndIdx, R24 curr), for
+// a match longer than bestLength, as C:
+//   if matchLength > matchEndIdx - matchIndex: matchEndIdx = matchIndex +
+//   matchLength;
+//   if 4*(matchLength - bestLength) > highbit32(curr - matchIndex + 1) -
+//   highbit32(offBase): bestLength = matchLength, offBase = curr -
+//   matchIndex + 3 (OFFSET_TO_OFFBASE). highbit32(x) = 31 - clz32(x), so
+//   the right side is computed as clz(offBase) - clz(curr - matchIndex + 1).
 #define DUBTSEARCH(Lloop, Lend, Lbad, Lendok, Lnobest, Lnotbetter, Lsmallstop, Llarger, Llargestop, Lcnt8, Lcdiff, Lctail, Lcdone) \
 Lloop: \
 	CBZW  R10, Lend \

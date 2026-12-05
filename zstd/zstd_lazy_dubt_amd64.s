@@ -51,9 +51,18 @@ ctail: \
 cdone:
 
 // DUBTINSERT and DUBTSEARCH: the loops of insertDUBT1Asm and dubtSearchAsm
-// (see them), also run inline by dubtFindBestMatchAsm. pwl windowLow, pbl btLow, pbm btMask, pbi baseIdx, pcu curr
-// (search only): operands. The L arguments
-// are labels; each loop ends by jumping to (or falling through to) Lend.
+// (see them), also run inline by dubtFindBestMatchAsm. The operands are pwl
+// windowLow, pbl btLow, pbm btMask, pbi baseIdx and (search only) pcu curr;
+// the L arguments are labels. Each loop ends by jumping to (or falling
+// through to) Lend. A macro body cannot hold comments, so its steps are
+// described here.
+//
+// Both: after MATCHLEN, a match reaching iend stops the walk (equal: no way
+// to know if inf or sup); otherwise the byte after the common part decides
+// whether the candidate is smaller than the current position (link it
+// through smallerPtr, follow its larger child) or larger (link it through
+// largerPtr, follow its smaller child), and the walk stops (pointer to the
+// dummy32 slot) when the candidate is at or below btLow.
 #define DUBTINSERT(pwl, pbl, pbm, pbi, Lloop, Lend, Lbad, Lsmallstop, Llarger, Llargestop, Lcnt8, Lcdiff, Lctail, Lcdone) \
 Lloop: \
 	TESTL R15, R15 \
@@ -92,6 +101,14 @@ Llarger: \
 Llargestop: \
 	LEAQ 0(SP), R13
 
+// DUBTSEARCH, for a match longer than bestLength (16(SP)), as C:
+//   if matchLength > matchEndIdx - matchIndex: matchEndIdx = matchIndex +
+//   matchLength (28(SP));
+//   if 4*(matchLength - bestLength) > highbit32(curr - matchIndex + 1) -
+//   highbit32(offBase): bestLength = matchLength, offBase (24(SP)) = curr -
+//   matchIndex + 3 (OFFSET_TO_OFFBASE). The two BSRL results are 32-bit,
+//   zero-extended. That arithmetic uses CX, so Lnobest re-derives CX (the
+//   candidate's position, matchIndex - baseIdx) before the byte compare.
 #define DUBTSEARCH(pwl, pbl, pbm, pbi, pcu, Lloop, Lend, Lbad, Lendok, Lnobest, Lnotbetter, Lsmallstop, Llarger, Llargestop, Lcnt8, Lcdiff, Lctail, Lcdone) \
 Lloop: \
 	TESTL R15, R15 \
