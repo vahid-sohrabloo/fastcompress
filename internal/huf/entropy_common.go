@@ -57,14 +57,33 @@ func ReadStats(huffWeight []byte, rankStats []uint32, src []byte) (nbSymbols, ta
 	}
 
 	// collect weight stats
-	clear(rankStats[:TableLogMax+1])
+	// Four histograms, summed after: with one, a run of equal weights waits
+	// on the store of each count before the next increment.
+	var hist [4][16]uint32
 	var weightTotal uint32
-	for n := 0; n < oSize; n++ {
-		if huffWeight[n] > TableLogMax {
+	hw := huffWeight[:oSize]
+	n := 0
+	for ; n+4 <= len(hw); n += 4 {
+		w0, w1, w2, w3 := hw[n], hw[n+1], hw[n+2], hw[n+3]
+		if w0 > TableLogMax || w1 > TableLogMax || w2 > TableLogMax || w3 > TableLogMax {
 			return 0, 0, 0, ErrCorruptionDetected
 		}
-		rankStats[huffWeight[n]]++
-		weightTotal += (1 << huffWeight[n]) >> 1
+		hist[0][w0&15]++
+		hist[1][w1&15]++
+		hist[2][w2&15]++
+		hist[3][w3&15]++
+		weightTotal += (1<<w0)>>1 + (1<<w1)>>1 + (1<<w2)>>1 + (1<<w3)>>1
+	}
+	for ; n < len(hw); n++ {
+		w := hw[n]
+		if w > TableLogMax {
+			return 0, 0, 0, ErrCorruptionDetected
+		}
+		hist[0][w&15]++
+		weightTotal += (1 << w) >> 1
+	}
+	for w := 0; w <= TableLogMax; w++ {
+		rankStats[w] = hist[0][w] + hist[1][w] + hist[2][w] + hist[3][w]
 	}
 	if weightTotal == 0 {
 		return 0, 0, 0, ErrCorruptionDetected

@@ -7,6 +7,7 @@
 package fse
 
 import (
+	"encoding/binary"
 	"math/bits"
 
 	"github.com/vahid-sohrabloo/fastcompress/internal/bitstream"
@@ -69,6 +70,63 @@ func buildDTable(dt *dTable, norm []int16, maxSV, tableLog uint32) error {
 	tableMask := tableSize - 1
 	step := tableSize>>1 + tableSize>>3 + 3 // C: FSE_TABLESTEP
 	var position uint32
+	var spread [1<<MaxTableLogForHuffHeader + 8]byte
+	if highThreshold == tableSize-1 && tableLog >= MinTableLog && tableSize <= 1<<MaxTableLogForHuffHeader &&
+		spreadInOrder(&spread, norm, maxSV1, tableSize) {
+		// C's path for tables without lowprob symbols: the symbols laid
+		// down in order are spread with no branch on the counts (the
+		// Huffman weight tables, which are this small).
+		for s := uint32(0); s < tableSize; s += 2 {
+			td[position].symbol = spread[s]
+			td[(position+step)&tableMask].symbol = spread[s+1]
+			position = (position + 2*step) & tableMask
+		}
+	} else {
+		if err := spreadSymbols(td, norm, maxSV1, tableMask, step, highThreshold); err != nil {
+			return err
+		}
+	}
+
+	// Build Decoding table
+	for u := range td {
+		symbol := td[u].symbol
+		nextState := uint32(symbolNext[symbol])
+		symbolNext[symbol]++
+		nb := tableLog - (uint32(bits.Len32(nextState)) - 1)
+		td[u] = decodeEntry{newState: uint16(nextState<<nb - tableSize), symbol: symbol, nbBits: byte(nb)}
+	}
+	return nil
+}
+
+// spreadInOrder lays the symbols of norm down in order into spread, 8 bytes
+// at a time, and reports whether the counts sum to tableSize (they do after
+// ReadNCount; otherwise the general loop runs, to fail as before).
+// C: fse_decompress.c:FSE_buildDTable_internal (the spread buffer fill)
+func spreadInOrder(spread *[1<<MaxTableLogForHuffHeader + 8]byte, norm []int16, maxSV1, tableSize uint32) bool {
+	var pos uint32
+	sv := uint64(0)
+	for s := uint32(0); s < maxSV1; s, sv = s+1, sv+0x0101010101010101 {
+		if norm[s] < 0 {
+			return false
+		}
+		n := uint32(norm[s])
+		if pos+n > tableSize {
+			return false
+		}
+		binary.LittleEndian.PutUint64(spread[pos:], sv)
+		for i := uint32(8); i < n; i += 8 {
+			binary.LittleEndian.PutUint64(spread[pos+i:], sv)
+		}
+		pos += n
+	}
+	return pos == tableSize
+}
+
+// spreadSymbols lays the symbols of norm over td, skipping the lowprob cells
+// above highThreshold. C: fse_decompress.c:FSE_buildDTable_internal (the
+// general spread loop)
+func spreadSymbols(td []decodeEntry, norm []int16, maxSV1, tableMask, step, highThreshold uint32) error {
+	var position uint32
 	for s := uint32(0); s < maxSV1; s++ {
 		for i := 0; i < int(norm[s]); i++ {
 			td[position].symbol = byte(s)
@@ -80,16 +138,6 @@ func buildDTable(dt *dTable, norm []int16, maxSV, tableLog uint32) error {
 	}
 	if position != 0 {
 		return ErrGeneric // position must reach all cells once, otherwise normalizedCounter is incorrect
-	}
-
-	// Build Decoding table
-	for u := range td {
-		symbol := td[u].symbol
-		nextState := uint32(symbolNext[symbol])
-		symbolNext[symbol]++
-		nb := tableLog - (uint32(bits.Len32(nextState)) - 1)
-		td[u].nbBits = byte(nb)
-		td[u].newState = uint16(nextState<<nb - tableSize)
 	}
 	return nil
 }
