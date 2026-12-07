@@ -26,7 +26,8 @@ compression ratio, from every level), decompression on the same data.
   as klauspost**, zstd **1.2x as fast as klauspost**, and LZ4 **1.2x as fast
   as pierrec/lz4**.
 - **Compression against the other Go libraries: faster at the same output
-  size, at every level but one, which is even.** Their level N is not C's level N (most do less
+  size, at every level except klauspost's DEFLATE levels 1 and 2, which are
+  even.** Their level N is not C's level N (most do less
   work and write larger output), so the chart below compares speed at the
   same compression ratio, across every level of every library. At the same
   ratio we compress **1.5x to 2.6x as fast as klauspost** (zstd), **1.0x to
