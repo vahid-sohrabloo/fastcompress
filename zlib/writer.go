@@ -33,10 +33,10 @@ func (e *levelError) Unwrap() error { return ErrInvalidLevel }
 // the first Write, Flush or Close. FLEVEL is libdeflate's (0 below level 2,
 // 1 below 6, 2 below 8, else 3; 0 for HuffmanOnly), which differs from the
 // standard library's at level 7 (it writes 3). A stream without a
-// dictionary whose total input is at most 1 MiB, without Flush, is
-// byte-identical to Compress (libdeflate's libdeflate_zlib_compress) at the
-// same level. Close writes the Adler-32 trailer; it does not close the
-// underlying writer.
+// dictionary whose total input is at most 1 MiB, without Flush (and with
+// SetSkipIncompressible off, the default), is byte-identical to Compress
+// (libdeflate's libdeflate_zlib_compress) at the same level. Close writes
+// the Adler-32 trailer; it does not close the underlying writer.
 type Writer struct {
 	_           [0]func() // not comparable, as the standard library's Writer
 	w           io.Writer
@@ -87,7 +87,7 @@ func NewWriterLevelDict(w io.Writer, level int, dict []byte) (*Writer, error) {
 
 // Reset discards the Writer's state and makes it equivalent to
 // NewWriterLevelDict with w and the Writer's level and dictionary, keeping
-// its buffers and compressor.
+// its buffers and compressor, and the SetSkipIncompressible setting.
 func (z *Writer) Reset(w io.Writer) {
 	z.w = w
 	z.fw.Reset(w)
@@ -95,6 +95,15 @@ func (z *Writer) Reset(w io.Writer) {
 	z.wroteHeader, z.closed = false, false
 	z.err = nil
 }
+
+// SetSkipIncompressible turns the incompressible-data shortcut of the
+// Writer's compressor on or off (off by default; see
+// flate.Writer.SetSkipIncompressible). It is kept across Reset.
+func (z *Writer) SetSkipIncompressible(on bool) { z.fw.SetSkipIncompressible(on) }
+
+// SkipIncompressible reports whether the incompressible-data shortcut is
+// on (SetSkipIncompressible).
+func (z *Writer) SkipIncompressible() bool { return z.fw.SkipIncompressible() }
 
 // flevel is libdeflate's compression level hint (libdeflate_zlib_compress),
 // and 0 for HuffmanOnly (as the standard library writes).

@@ -23,6 +23,8 @@
 + func (c *Compressor) Compress(dst, src []byte) (n int, err error)
 + func (c *Compressor) CompressBound(n int) int
 + func (c *Compressor) Level() int
++ func (c *Compressor) SetSkipIncompressible(on bool)
++ func (c *Compressor) SkipIncompressible() bool
 + func (d *Decompressor) AppendDecompress(dst, src []byte, sizeHint int) ([]byte, error)
 + func (d *Decompressor) Decompress(dst, src []byte) (n int, err error)
 + func (d *Decompressor) DecompressEx(dst, src []byte) (nIn, nOut int, err error)
@@ -31,6 +33,8 @@
 + func (z *Writer) Close() error
 + func (z *Writer) Flush() error
 + func (z *Writer) Reset(w io.Writer)
++ func (z *Writer) SetSkipIncompressible(on bool)
++ func (z *Writer) SkipIncompressible() bool
 + func (z *Writer) Write(p []byte) (int, error)
 + func CompressBound(n int) int
 + func NewCompressor(level int) (*Compressor, error)

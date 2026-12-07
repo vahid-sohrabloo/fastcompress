@@ -179,6 +179,23 @@ func deflateCompressGreedy(c *Compressor, in []byte, os *outputBitstream) {
 		// Starting a new DEFLATE block
 		inBlockBegin := inNext
 		inMaxBlockEnd := chooseMaxBlockEnd(inNext, inEnd, softMaxBlockLength)
+		// deviation from C (SetSkipIncompressible, incompressible.go): an
+		// incompressible run here is output as stored blocks without a
+		// search (only its last window is inserted into the matchfinder);
+		// one further on ends the block where it starts.
+		if c.skipIncompressible {
+			end, limit := c.skipBlockStart(os, in, inNext, inMaxBlockEnd)
+			if end != inNext {
+				if end == inEnd || os.overflow {
+					break
+				}
+				nh := [2]uint32{nextHash3, nextHash4}
+				inCurBase = mf.skipRun(in, inCurBase, inNext, end, &nh)
+				inNext, nextHash3, nextHash4 = end, nh[0], nh[1]
+				continue
+			}
+			inMaxBlockEnd = limit
+		}
 		seqs := pg.sequences[:]
 		seq := 0 // C: seq = c->p.g.sequences
 

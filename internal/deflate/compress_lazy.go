@@ -89,6 +89,22 @@ func deflateCompressLazyGeneric(c *Compressor, in []byte, os *outputBitstream, l
 		// Starting a new DEFLATE block
 		inBlockBegin := inNext
 		inMaxBlockEnd := chooseMaxBlockEnd(inNext, inEnd, softMaxBlockLength)
+		// deviation from C (SetSkipIncompressible, incompressible.go): an
+		// incompressible run here is output as stored blocks without a
+		// search (only its last window is inserted into the matchfinder);
+		// one further on ends the block where it starts.
+		if c.skipIncompressible {
+			end, limit := c.skipBlockStart(os, in, inNext, inMaxBlockEnd)
+			if end != inNext {
+				if end == inEnd || os.overflow {
+					break
+				}
+				inCurBase = mf.skipRun(in, inCurBase, inNext, end, &nextHashes)
+				inNext = end
+				continue
+			}
+			inMaxBlockEnd = limit
+		}
 		nextRecalcMinLen := inNext + min(inEnd-inNext, 10000)
 		seqs := pg.sequences[:]
 		seq := 0 // C: seq = c->p.g.sequences

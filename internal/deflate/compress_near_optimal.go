@@ -434,10 +434,72 @@ func deflateCompressNearOptimal(c *Compressor, in []byte, os *outputBitstream) {
 		inBlockBegin = inNext
 	}
 	c.nearOptimalInitStats()
+	// C: in_block_begin == in (the first block's costs are computed from
+	// scratch). deviation from C: a flag, as a range skipped below (the
+	// first one or not) leaves no costs to start the next block from.
+	firstBlock := true
 
 	for {
 		// Starting a new DEFLATE block
 		inMaxBlockEnd := chooseMaxBlockEnd(inBlockBegin, inEnd, softMaxBlockLength)
+		// deviation from C (SetSkipIncompressible, incompressible.go): an
+		// incompressible run at the block start is output as stored blocks
+		// without a search (only its last window is run through the
+		// matchfinder, as the bytes of a long match are); one further on
+		// ends the block where it starts. When the block split heuristic
+		// rewound to here, the matches and statistics already gathered past
+		// the block start are dropped (the run must cover them).
+		if c.skipIncompressible {
+			end := c.incompressibleEnd(in, inBlockBegin)
+			if end != inBlockBegin && end >= inNext {
+				c.writeStoredRange(os, in[inBlockBegin:end], end == inEnd && !c.nonFinal)
+				if end == inEnd || os.overflow {
+					break
+				}
+				// The positions before the run's last window are never
+				// inserted: slide as C would have at in_next_slide (in_cur_base
+				// moves by whole windows from there), once for one window,
+				// by emptying the hash tables for more (as skipTo).
+				// (Not before inNext: after a block split rewind, the
+				// positions up to it are in the trees already.)
+				p := max(inBlockBegin, inNext, end-matchfinderWindowSize)
+				if p >= inNextSlide {
+					k := (p - inNextSlide) / matchfinderWindowSize
+					if k == 0 {
+						mf.slideWindow()
+					} else {
+						mf.init()
+					}
+					inCurBase = inNextSlide + k*matchfinderWindowSize
+					inNextSlide = inCurBase + min(inEnd-inCurBase, matchfinderWindowSize)
+				}
+				if skipPrimeHook != nil {
+					skipPrimeHook(p, inNext, inCurBase, end)
+				}
+				seq := loadLE32(in, p)
+				nextHashes[0] = lzHash(seq&0xFFFFFF, btMatchfinderHash3Order)
+				nextHashes[1] = lzHash(seq, btMatchfinderHash4Order)
+				// The last window, as the bytes of a long match.
+				for ; p < end; p++ {
+					if p == inNextSlide {
+						mf.slideWindow()
+						inCurBase = p
+						inNextSlide = p + min(inEnd-p, matchfinderWindowSize)
+					}
+					mf.skipByte(in, inCurBase, p-inCurBase, niceLen, maxSearchDepth, &nextHashes)
+				}
+				inNext, inBlockBegin, cachePtr = end, end, 0
+				c.nearOptimalInitStats()
+				// C's blocks of such data would most likely leave statistics
+				// so different from the next block's that its costs start
+				// from the defaults (deflate_adjust_costs).
+				firstBlock = true
+				continue
+			}
+			if end == inBlockBegin {
+				inMaxBlockEnd = c.incompressibleStart(in, inBlockBegin, inMaxBlockEnd)
+			}
+		}
 		prevEndBlockCheck := -1 // C: NULL
 		changeDetected := false
 		nextObservation := inNext
@@ -591,7 +653,8 @@ func deflateCompressNearOptimal(c *Compressor, in []byte, os *outputBitstream) {
 			// deviation from C: a chunk's first block is a first block
 			// (costs are not carried over from an earlier call).
 			prevBlockUsedOnlyLiterals = c.optimizeAndFlushBlock(os, in[inBlockBegin:inBlockEnd], cachePtr,
-				inBlockBegin == c.histLen, false)
+				firstBlock, false)
+			firstBlock = false
 			copy(cache, cache[cachePtr:origCachePtr])
 			cachePtr = cacheLenRewound
 			c.nearOptimalSaveStats()
@@ -608,7 +671,8 @@ func deflateCompressNearOptimal(c *Compressor, in []byte, os *outputBitstream) {
 			// CompressChunk with final == false ends no block as final
 			// (its last block may then be shorter than MIN_BLOCK_LENGTH).
 			prevBlockUsedOnlyLiterals = c.optimizeAndFlushBlock(os, in[inBlockBegin:inNext], cachePtr,
-				inBlockBegin == c.histLen, inNext == inEnd && !c.nonFinal)
+				firstBlock, inNext == inEnd && !c.nonFinal)
+			firstBlock = false
 			cachePtr = 0
 			c.nearOptimalSaveStats()
 			c.nearOptimalInitStats()

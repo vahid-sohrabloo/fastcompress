@@ -113,6 +113,12 @@ type compressorState struct {
 	// the one sequence of its all-literal blocks.
 	huffmanOnly bool
 	huffOnlySeq [1]deflateSequence
+
+	// Not in C (incompressible.go): whether the incompressible-data
+	// shortcut is on, and its working memory (allocated when it is first
+	// turned on).
+	skipIncompressible bool
+	skip               *skipState
 }
 
 // NewCompressor allocates a compressor for compression level -1..12: 0 is
@@ -234,7 +240,8 @@ func (c *Compressor) Level() int {
 // Compress compresses src into dst as raw DEFLATE and returns the
 // compressed size, or 0 if dst is too small (bytes of dst beyond the
 // returned size, and all of dst after a 0 return, may have been written).
-// The output is byte-identical to libdeflate's. A buffer of
+// The output is byte-identical to libdeflate's (unless
+// SetSkipIncompressible is on, see incompressible.go). A buffer of
 // CompressBound(len(src)) bytes is always large enough. Compress does not
 // allocate.
 // port of libdeflate_deflate_compress
@@ -254,6 +261,7 @@ func (c *Compressor) Compress(dst, src []byte) int {
 
 	// Call the actual compression function. The capacity is clamped so that
 	// the matchfinders' bounded loads (loadLE32) cannot read past src.
+	c.resetSkip() // not in C (SetSkipIncompressible)
 	c.impl(c, src[:len(src):len(src)], os)
 
 	// Return 0 if the output buffer is too small.

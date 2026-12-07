@@ -207,6 +207,11 @@ level** (all 75 rows), so speed is the only difference between the two. The
 Go standard library and klauspost produce other output (2-9% larger than
 libdeflate's at the same level number), so the chart plots speed against
 compression ratio. A point further up and to the right is better.
+These numbers are with `SetSkipIncompressible` off (the default). Turned
+on, it stores data it estimates to be incompressible (random or
+already-compressed) without libdeflate's match search: much faster on such
+data, at nearly the same size, with output that differs from libdeflate's
+only around those ranges (see the README).
 
 | level | ours, % of libdeflate's speed (geomean) | ours, lowest row | Go `compress/flate`, % of libdeflate | klauspost, % of libdeflate | ratio, libdeflate and ours | ratio, `compress/flate` and klauspost |
 |---|---|---|---|---|---|---|
