@@ -755,14 +755,26 @@ func TestWriteHeader(t *testing.T) {
 		}()
 		do(Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { w.WriteHeader(42) })), "GET", "gzip")
 	}()
-	// Writing to a 204 fails as in net/http.
-	var werr error
-	do(Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	// Writing to a 204 fails as in net/http. This uses a real server:
+	// httptest.ResponseRecorder returns this error only in newer Go.
+	werr := make(chan error, 1)
+	srv, client := newServer(t, Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusNoContent)
-		_, werr = w.Write([]byte("x"))
-	})), "GET", "gzip")
-	if werr != http.ErrBodyNotAllowed {
-		t.Errorf("Write after 204: %v", werr)
+		_, err := w.Write([]byte("x"))
+		werr <- err
+	})))
+	req, err := http.NewRequest("GET", srv.URL, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	req.Header.Set("Accept-Encoding", "gzip")
+	resp, err := client.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp.Body.Close()
+	if err := <-werr; err != http.ErrBodyNotAllowed {
+		t.Errorf("Write after 204: %v", err)
 	}
 }
 
