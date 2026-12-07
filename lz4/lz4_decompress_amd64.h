@@ -27,18 +27,20 @@ loop:
 	MOVBQZX (AX), CX             // token
 	CMPQ    AX, R11
 	JHI     leave                // ip+1 > iend-17, too close to input end: the safe loop restarts this sequence
+	LEAQ    3(AX), DI            // past the token and the offset, while the token loads
 	MOVQ    CX, DX
 	SHRQ    $4, DX               // literal length
 	CMPQ    DX, $15
 	JEQ     longLit
 	MOVOU   1(AX), X0
 	MOVOU   X0, (BX)
-	LEAQ    1(AX)(DX*1), AX
+	MOVWQZX 1(AX)(DX*1), R8      // offset
+	// The next token's position depends on the token through one add
+	// (token load, shift, add); the offset is not on that chain.
+	LEAQ    (DI)(DX*1), AX
 	ADDQ    DX, BX
 
-offset:
-	MOVWQZX (AX), R8             // offset
-	ADDQ    $2, AX
+offsetRead:
 	MOVQ    BX, R9
 	SUBQ    R8, R9               // match
 	MOVQ    CX, DX
@@ -242,7 +244,9 @@ litLoop:
 	CMPQ  BX, R9
 	JLO   litLoop
 	MOVQ  R9, BX
-	JMP   offset
+	MOVWQZX (AX), R8             // offset
+	ADDQ  $2, AX
+	JMP   offsetRead
 
 longML:
 	CMPQ AX, R14
