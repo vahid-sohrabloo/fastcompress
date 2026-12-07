@@ -78,11 +78,19 @@ func TestWriterDictSkipIncompressible(t *testing.T) {
 				t.Fatal(err)
 			}
 			z.SetSkipIncompressible(on)
-			z.Write(data)
-			z.Close()
-			got, err := io.ReadAll(stdflate.NewReaderDict(bytes.NewReader(b.Bytes()), dict))
+			if _, err := z.Write(data); err != nil {
+				t.Fatal(err)
+			}
+			if err := z.Close(); err != nil {
+				t.Fatal(err)
+			}
+			r := stdflate.NewReaderDict(bytes.NewReader(b.Bytes()), dict)
+			got, err := io.ReadAll(r)
 			if err != nil || !bytes.Equal(got, data) {
 				t.Fatalf("level %d on %v: err %v", level, on, err)
+			}
+			if err := r.Close(); err != nil {
+				t.Fatal(err)
 			}
 			sizes[i] = b.Len()
 		}

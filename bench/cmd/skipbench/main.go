@@ -152,8 +152,12 @@ func measureStd(src []byte, level int, window time.Duration, iters int) (float64
 	run := func() {
 		b.Reset()
 		w.Reset(&b)
-		w.Write(src)
-		w.Close()
+		if _, err := w.Write(src); err != nil {
+			fatal(err)
+		}
+		if err := w.Close(); err != nil {
+			fatal(err)
+		}
 	}
 	run()
 	n := b.Len()
