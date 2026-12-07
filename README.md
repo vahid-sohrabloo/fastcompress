@@ -40,6 +40,42 @@ go get github.com/vahid-sohrabloo/fastcompress
 Single-threaded, one core, Silesia corpus. Every number, chart and method
 is in **[BENCHMARKS.md](BENCHMARKS.md)**.
 
+### Levels are not the same across libraries
+
+Our levels are the C libraries' levels, and the same number in another Go
+library does a different amount of work. Our DEFLATE level 6 is
+libdeflate's level 6. It writes about 4% smaller output than level 6 in
+`compress/flate` or klauspost, and it is slower. When you switch, choose the
+level that gives the same output size, not the same number. Each table
+gives our fastest level whose output is the same size or smaller, and how
+fast it is compared with the other library's level (Silesia, one core):
+
+| `compress/flate` or klauspost DEFLATE level | Our level | Speed vs klauspost | Speed vs `compress/flate` |
+|---|---|---|---|
+| 1 to 4 | 1 | 1.0x to 1.5x | 1.2x to 1.8x |
+| 5 | 2 | 1.3x | 1.5x |
+| 6 (their default) | 3 | 1.3x | 1.5x |
+| 7 to 9 | 5 | 1.7x to 6.5x | 1.9x to 7.4x |
+
+| klauspost zstd `EncoderLevel` | Our C level (`WithEncoderZstdLevel`) | Speed vs klauspost |
+|---|---|---|
+| `SpeedFastest` | 1 | 1.5x |
+| `SpeedDefault` | 3 | 1.3x |
+| `SpeedBetterCompression` | 4 | 1.7x |
+| `SpeedBestCompression` | 8 | 2.2x |
+
+Our zstd `EncoderLevel`s run C's levels 1, 3, 7 and 11 (see
+[Encoder output](#encoder-output)). They give smaller output than
+klauspost's level of the same name at all four, and they are faster except
+at `SpeedBetterCompression` (C level 7, about 0.7x klauspost's speed). To
+match klauspost's output size instead, use `WithEncoderZstdLevel` with the
+level in the table.
+
+| pierrec/lz4 level | Our level | Speed vs pierrec |
+|---|---|---|
+| `Fast` (default) | 1 | 1.5x (output 0.4% larger) |
+| `Level1` to `Level9` | 3 | 1.5x to 2.2x |
+
 ## Quick start
 
 ```go
