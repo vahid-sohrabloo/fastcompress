@@ -81,8 +81,12 @@ func gzipRef(t *testing.T, level int, data []byte) []byte {
 	if err != nil {
 		t.Fatal(err)
 	}
-	gw.Write(data)
-	gw.Close()
+	if _, err := gw.Write(data); err != nil {
+		t.Fatal(err)
+	}
+	if err := gw.Close(); err != nil {
+		t.Fatal(err)
+	}
 	return b.Bytes()
 }
 
@@ -97,8 +101,12 @@ func zstdRef(t *testing.T, level, window int, data []byte) []byte {
 	if err != nil {
 		t.Fatal(err)
 	}
-	e.Write(data)
-	e.Close()
+	if _, err := e.Write(data); err != nil {
+		t.Fatal(err)
+	}
+	if err := e.Close(); err != nil {
+		t.Fatal(err)
+	}
 	return b.Bytes()
 }
 
@@ -1062,8 +1070,9 @@ func TestConcurrent(t *testing.T) {
 	}
 }
 
-// get sends a GET with Accept-Encoding ae to srv and returns the response
-// and its body, with the error from reading the body.
+// get sends a request with Accept-Encoding ae to url and returns the
+// response, its body and the error from reading the body. The response's
+// Body is already read and closed; use the returned bytes.
 func get(t *testing.T, client *http.Client, url, method, ae string) (*http.Response, []byte, error) {
 	t.Helper()
 	req, _ := http.NewRequest(method, url, nil)

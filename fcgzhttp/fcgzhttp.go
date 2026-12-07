@@ -522,7 +522,7 @@ type mediaPattern struct{ typ, sub string } // sub "*": any subtype
 func parsePattern(s string) (mediaPattern, error) {
 	t, sub, ok := strings.Cut(mediaType(s), "/")
 	if !ok || t == "" || sub == "" || strings.ContainsAny(sub, "/ \t") || strings.ContainsAny(t, " \t") || t == "*" && sub != "*" {
-		return mediaPattern{}, fmt.Errorf("fcgzhttp: content type %q is not type/subtype, type/* or */*", s)
+		return mediaPattern{}, fmt.Errorf("fcgzhttp: content type pattern %q is not type/subtype, type/* or */*", s)
 	}
 	return mediaPattern{t, sub}, nil
 }
