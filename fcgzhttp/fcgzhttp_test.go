@@ -1627,3 +1627,35 @@ func TestPushThroughUnwrap(t *testing.T) {
 		}
 	}
 }
+
+// A first Write that sends the response plain with nothing held back (here
+// an empty Write with Content-Length 0) fixes the header as in net/http:
+// the Write reaches the underlying writer, which sends the 200 then.
+func TestEmptyFirstWriteFixesHeader(t *testing.T) {
+	h := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Length", "0")
+		w.Write(nil)
+		w.Header().Set("X-Late", "1")
+		w.WriteHeader(http.StatusTeapot)
+	})
+	for _, wrapped := range []bool{false, true} {
+		var handler http.Handler = h
+		if wrapped {
+			handler = Handler(h)
+		}
+		srv, client := newServer(t, handler)
+		req, err := http.NewRequest("GET", srv.URL, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		req.Header.Set("Accept-Encoding", "gzip")
+		resp, err := client.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		resp.Body.Close()
+		if resp.StatusCode != http.StatusOK || resp.Header.Get("X-Late") != "" {
+			t.Errorf("wrapped %v: status %d, X-Late %q", wrapped, resp.StatusCode, resp.Header.Get("X-Late"))
+		}
+	}
+}
