@@ -392,3 +392,50 @@ func TestConcurrent(t *testing.T) {
 		t.Error(e)
 	}
 }
+
+func TestZstdWithWindow(t *testing.T) {
+	for _, bad := range []int{0, 512, 3000, 16 << 20} {
+		if _, err := ZstdWithWindow(bad); err == nil {
+			t.Errorf("window %d accepted", bad)
+		}
+	}
+	f, err := ZstdWithWindow(128 << 10)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, level := range []int{1, 3, 9, 19} {
+		var want bytes.Buffer
+		e, err := zstd.NewWriter(&want, zstd.WithEncoderZstdLevel(level), zstd.WithEncoderConcurrency(1), zstd.WithWindowSize(128<<10))
+		if err != nil {
+			t.Fatal(err)
+		}
+		e.Write(payload)
+		e.Close()
+		for round := range 2 {
+			var got bytes.Buffer
+			w := f.New(&got, level)
+			w.Write(payload)
+			if err := w.Close(); err != nil {
+				t.Fatal(err)
+			}
+			if !bytes.Equal(got.Bytes(), want.Bytes()) {
+				t.Fatalf("level %d round %d: output differs from zstd.NewWriter with a 128 KiB window", level, round)
+			}
+		}
+	}
+	// Its pools are its own: the default factory still writes C's level output.
+	var want, got bytes.Buffer
+	e, _ := zstd.NewWriter(&want, zstd.WithEncoderZstdLevel(1), zstd.WithEncoderConcurrency(1))
+	e.Write(payload)
+	e.Close()
+	w := NewZstdWriter(&got, 1)
+	w.Write(payload)
+	w.Close()
+	if !bytes.Equal(got.Bytes(), want.Bytes()) {
+		t.Fatal("default factory output changed after using a windowed factory")
+	}
+	enc, body := serve(must(t)(gzhttp.NewWrapper(gzhttp.Implementation(Gzip), gzhttp.ZstdImplementation(f))), textHandler, "zstd")
+	if enc != "zstd" || !bytes.Equal(decodeZstd(t, body), payload) {
+		t.Fatalf("through gzhttp: Content-Encoding %q, body does not decode to the payload", enc)
+	}
+}

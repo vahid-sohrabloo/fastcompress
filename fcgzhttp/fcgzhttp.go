@@ -36,6 +36,7 @@ package fcgzhttp
 
 import (
 	"errors"
+	"fmt"
 	"io"
 	"sync"
 
@@ -144,28 +145,62 @@ func (g *GzipWriter) SetHeader(h writer.Header) {
 	}
 }
 
-var zstdPools [ZstdMaxLevel - ZstdMinLevel + 1]sync.Pool
+// zstdFactory holds one pool per level for one window setting.
+type zstdFactory struct {
+	window int // 0: C's window for the level
+	pools  [ZstdMaxLevel - ZstdMinLevel + 1]sync.Pool
+}
+
+var defaultZstd zstdFactory
 
 // ZstdWriter is a pooled zstd.Encoder.
 type ZstdWriter struct {
-	e     *zstd.Encoder
-	index int
+	e    *zstd.Encoder
+	pool *sync.Pool
 }
 
 // NewZstdWriter returns a pooled zstd writer at C's level, writing to w. A
 // level outside ZstdLevels is clamped to the range. The encoder compresses
 // on the caller's goroutine (WithEncoderConcurrency(1)).
 func NewZstdWriter(w io.Writer, level int) writer.ZstdWriter {
+	return defaultZstd.newWriter(w, level)
+}
+
+// ZstdWithWindow returns a factory like Zstd whose encoders use a window of
+// size bytes at every level, to pass to gzhttp.ZstdImplementation. A
+// smaller window finds fewer matches in large responses and saves memory
+// mainly at low and middle levels, where the window is a large share of
+// it: with 128 KiB (klauspost's own gzhttp encoder's window), a 12 MB
+// stream allocates 1.1 MiB at level 1 (1.5 MiB with Zstd), 1.8 MiB at
+// level 3 (3.7) and 11 MiB at level 9 (15), but no less at level 19,
+// whose search tables do not depend on the window.
+// The output is C's at that level with ZSTD_c_windowLog = log2(size), so it
+// differs from Zstd's whenever size is below the level's window. size must
+// be a power of two from zstd.MinWindowSize (1 KiB) to 8 MiB, the most RFC
+// 9659 allows; any other size returns an error.
+func ZstdWithWindow(size int) (writer.ZstdWriterFactory, error) {
+	if size < zstd.MinWindowSize || size > 8<<20 || size&(size-1) != 0 {
+		return writer.ZstdWriterFactory{}, fmt.Errorf("fcgzhttp: zstd window %d is not a power of two from %d to %d", size, zstd.MinWindowSize, 8<<20)
+	}
+	f := &zstdFactory{window: size}
+	return writer.ZstdWriterFactory{Levels: ZstdLevels, New: f.newWriter}, nil
+}
+
+func (f *zstdFactory) newWriter(w io.Writer, level int) writer.ZstdWriter {
 	level = min(max(level, ZstdMinLevel), ZstdMaxLevel)
-	i := level - ZstdMinLevel
-	e, _ := zstdPools[i].Get().(*zstd.Encoder)
+	pool := &f.pools[level-ZstdMinLevel]
+	e, _ := pool.Get().(*zstd.Encoder)
 	if e == nil {
+		opts := []zstd.EOption{zstd.WithEncoderZstdLevel(level), zstd.WithEncoderConcurrency(1)}
+		if f.window != 0 {
+			opts = append(opts, zstd.WithWindowSize(f.window))
+		}
 		// NewWriter fails only on invalid options; these are valid.
-		e, _ = zstd.NewWriter(w, zstd.WithEncoderZstdLevel(level), zstd.WithEncoderConcurrency(1))
+		e, _ = zstd.NewWriter(w, opts...)
 	} else {
 		e.Reset(w)
 	}
-	return &ZstdWriter{e: e, index: i}
+	return &ZstdWriter{e: e, pool: pool}
 }
 
 // Write compresses p.
@@ -192,7 +227,7 @@ func (z *ZstdWriter) Close() error {
 	}
 	err := z.e.Close()
 	z.e.Reset(nil)
-	zstdPools[z.index].Put(z.e)
+	z.pool.Put(z.e)
 	z.e = nil
 	return err
 }

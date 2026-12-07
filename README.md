@@ -136,7 +136,8 @@ handling and BREACH jitter. Gzip levels are -2 to 12. Zstd levels are C's 1
 to 19: levels 20 to 22 need a window larger than the 8 MiB that HTTP's zstd
 coding allows (RFC 9659). The number given to `gzhttp.ZstdCompressionLevel`
 is read as C's level, not as one of klauspost's four speeds, so 4 is C's
-level 4.
+level 4. `fcgzhttp.ZstdWithWindow(128 << 10)` gives a factory with a smaller
+window, which uses less memory per pooled encoder at low and middle levels.
 
 ## Encoder output
 
