@@ -269,6 +269,34 @@ jobs:
       - name: Decoder safety check
         run: scripts/decodercheck.sh
 
+  # fcgzhttp is a nested module (it requires klauspost/compress, which the
+  # main module must not), so ./... from the root skips it.
+  fcgzhttp:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: fcgzhttp
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: fcgzhttp/go.mod
+          cache-dependency-path: fcgzhttp/go.sum
+      - name: gofmt
+        run: |
+          out=$(gofmt -l .)
+          if [ -n "$out" ]; then echo "gofmt needed:"; echo "$out"; exit 1; fi
+      - name: go vet
+        run: go vet ./...
+      - name: Test (race)
+        run: go test -timeout 30m -race ./...
+      # Modules that require fcgzhttp ignore its replace directive and get
+      # the fastcompress version in its go.mod: test against that one too.
+      - name: Test (declared fastcompress version)
+        run: |
+          go mod edit -dropreplace=github.com/vahid-sohrabloo/fastcompress
+          go test -timeout 30m -short -mod=mod ./...
+
   cross-build:
     name: build (${{ matrix.goos }}/${{ matrix.goarch }})
     runs-on: ubuntu-latest
