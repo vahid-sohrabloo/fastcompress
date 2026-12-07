@@ -114,31 +114,40 @@ What you may notice:
 
 The full list is under [Deliberate API differences](#deliberate-api-differences).
 
-### HTTP compression (gzhttp)
+### HTTP compression middleware
 
-klauspost's [gzhttp](https://pkg.go.dev/github.com/klauspost/compress/gzhttp)
-middleware can use this module's encoders through the separate
-`fcgzhttp` module, which keeps the main module free of dependencies:
+The separate `fcgzhttp` module is HTTP middleware that compresses
+responses with this module's gzip and zstd encoders:
 
 ```go
-import (
-	"github.com/klauspost/compress/gzhttp"
-	"github.com/vahid-sohrabloo/fastcompress/fcgzhttp"
-)
+import "github.com/vahid-sohrabloo/fastcompress/fcgzhttp"
 
-wrap, err := gzhttp.NewWrapper(
-	gzhttp.Implementation(fcgzhttp.Gzip),
-	gzhttp.ZstdImplementation(fcgzhttp.Zstd),
-)
+http.Handle("/", fcgzhttp.Handler(handler)) // defaults
+
+wrap, err := fcgzhttp.New(fcgzhttp.ZstdLevel(3), fcgzhttp.MinSize(512))
+if err != nil {
+	log.Fatal(err)
+}
+http.Handle("/", wrap(handler))
 ```
 
-gzhttp still does the negotiation, content-type filtering, ETag and Range
-handling and BREACH jitter. Gzip levels are -2 to 12. Zstd levels are C's 1
-to 19: levels 20 to 22 need a window larger than the 8 MiB that HTTP's zstd
-coding allows (RFC 9659). The number given to `gzhttp.ZstdCompressionLevel`
-is read as C's level, not as one of klauspost's four speeds, so 4 is C's
-level 4. `fcgzhttp.ZstdWithWindow(128 << 10)` gives a factory with a smaller
-window, which uses less memory per pooled encoder at low and middle levels.
+It picks zstd or gzip from Accept-Encoding (q-values, then zstd on a tie),
+adds `Vary: Accept-Encoding`, and leaves alone responses that are short
+(under 1024 bytes by default), already encoded, partial (206), bodiless or
+of an already-compressed type. A compressed response loses Content-Length
+and Accept-Ranges, and a strong ETag becomes weak. Flush, Hijack and
+`http.ResponseController` work through it.
+
+Gzip levels are -2 to 12 (default 6). Zstd levels are C's 1 to 19 (default
+1, the cheapest in memory per response): levels 20 to 22 need a window
+larger than the 8 MiB that HTTP's zstd coding allows (RFC 9659).
+`fcgzhttp.ZstdWindow(128 << 10)` sets the window; one smaller than the
+level's own can use less memory per pooled encoder at low and middle
+levels, while a larger one uses more.
+
+fcgzhttp v0.2.0 replaced the v0.1 API, an adapter that plugged these
+encoders into another middleware, with this one; the `Gzip`, `Zstd` and
+`ZstdWithWindow` factories are gone.
 
 ## Encoder output
 
