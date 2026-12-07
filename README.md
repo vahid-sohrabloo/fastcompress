@@ -28,11 +28,12 @@ go get github.com/vahid-sohrabloo/fastcompress
 ![Every library's speed against fastcompress](bench/img/headline.svg)
 
 - **Faster than every other Go library**, for compression and
-  decompression, in all three formats: at the same output size, klauspost
-  needs about **1.8x our time** to compress zstd or DEFLATE, Go's
-  `compress/flate` about **2.1x**, and pierrec/lz4 about **1.6x**; to
-  decompress, Go's `compress/flate` needs **4.4x** our time, klauspost
-  **3.3x** (DEFLATE) and **1.2x** (zstd), pierrec/lz4 **1.3x**.
+  decompression, in all three formats (one tie: klauspost's fastest DEFLATE
+  level, which writes 9% larger output): at the same output size, klauspost
+  needs about **1.8x our time** to compress zstd and **1.7x** to compress
+  DEFLATE, Go's `compress/flate` about **1.9x**, and pierrec/lz4 about
+  **1.7x**; to decompress, Go's `compress/flate` needs **4.4x** our time,
+  klauspost **3.3x** (DEFLATE) and **1.2x** (zstd), pierrec/lz4 **1.2x**.
 - **As fast as C**, with C's exact output: within a few percent of the C
   library either way (the grey bars).
 
