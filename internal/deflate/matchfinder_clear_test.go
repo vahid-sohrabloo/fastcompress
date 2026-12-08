@@ -1,0 +1,231 @@
+package deflate
+
+import (
+	"bytes"
+	"fmt"
+	"math/rand/v2"
+	"testing"
+)
+
+// sparseClearSizes are input sizes around every threshold the sparse reset
+// depends on: the passthrough sizes, the sparse reset limits and the
+// window size, plus small sizes typical of the workloads it is for.
+var sparseClearSizes = []int{
+	0, 4, 5, 8, 9, 30, 56, 60, 64, 100, 300, 1000, 1500, 2048, 3000, 4096, 5000, 8191, 8192, 12000,
+	htSparseClearMax - 1, htSparseClearMax, htSparseClearMax + 1,
+	hcSparseClearMax - 1, hcSparseClearMax, hcSparseClearMax + 1,
+	btSparseClearMax - 1, btSparseClearMax, btSparseClearMax + 1,
+	20000, matchfinderWindowSize - 1, matchfinderWindowSize, matchfinderWindowSize + 1, 40000, 70000,
+}
+
+// jsonLikeInput builds n bytes of OpenRTB-like JSON (repeated keys,
+// varying values), the kind of input the sparse reset speeds up.
+func jsonLikeInput(seed uint64, n int) []byte {
+	r := rand.New(rand.NewPCG(seed, 0x6a73))
+	keys := []string{"id", "imp", "banner", "w", "h", "bidfloor", "site", "domain", "page", "device", "ua", "ip",
+		"geo", "country", "user", "ext", "tmax", "cur", "at", "app", "bundle", "publisher"}
+	var b bytes.Buffer
+	b.WriteByte('{')
+	for b.Len() < n {
+		fmt.Fprintf(&b, "%q:", keys[r.IntN(len(keys))])
+		switch r.IntN(3) {
+		case 0:
+			fmt.Fprintf(&b, "%d,", r.IntN(100000))
+		case 1:
+			fmt.Fprintf(&b, "\"%x\",", r.Uint64())
+		default:
+			fmt.Fprintf(&b, "{\"w\":%d,\"h\":%d},", r.IntN(1000), r.IntN(1000))
+		}
+	}
+	return b.Bytes()[:n]
+}
+
+// sparseClearInputs returns a sequence of inputs of the sizes above in a
+// shuffled order (so that small inputs follow small and large ones), with
+// contents drawn from a few families that share bytes between inputs (so
+// that a stale bucket entry would be hit and change the output).
+func sparseClearInputs() [][]byte {
+	r := rand.New(rand.NewPCG(7, 11))
+	var ins [][]byte
+	for rep := range 3 {
+		sizes := append([]int(nil), sparseClearSizes...)
+		r.Shuffle(len(sizes), func(i, j int) { sizes[i], sizes[j] = sizes[j], sizes[i] })
+		for i, n := range sizes {
+			var in []byte
+			switch (i + rep) % 5 {
+			case 0, 1:
+				in = jsonLikeInput(uint64(i%3), n) // a few seeds: shared prefixes
+			case 2:
+				in = structuredInput(uint64(i%2), n)
+			case 3:
+				in = bytes.Repeat([]byte("abcabcabd"), n/9+1)[:n]
+			default:
+				in = make([]byte, n)
+				for k := range in {
+					in[k] = byte(r.Uint32())
+				}
+			}
+			ins = append(ins, in)
+		}
+	}
+	return ins
+}
+
+// checkSparseClean fails if c's matchfinder state is marked clean but a
+// hash table entry is not MATCHFINDER_INITVAL.
+func checkSparseClean(t *testing.T, c *Compressor, what string) {
+	t.Helper()
+	var clean bool
+	var tabs [][]mfPos
+	switch {
+	case c.pf != nil:
+		clean, tabs = c.pf.mfClean, [][]mfPos{c.pf.htMf.hashTab[:]}
+	case c.pg != nil:
+		clean, tabs = c.pg.mfClean, [][]mfPos{c.pg.hcMf.hash3Tab[:], c.pg.hcMf.hash4Tab[:]}
+	case c.pnState != nil:
+		clean, tabs = c.pnState.mfClean, [][]mfPos{c.pnState.btMf.hash3Tab[:], c.pnState.btMf.hash4Tab[:]}
+	}
+	if !clean {
+		return
+	}
+	for ti, tab := range tabs {
+		for i, v := range tab {
+			if v != matchfinderInitval {
+				t.Fatalf("%s: marked clean but table %d entry %d = %d", what, ti, i, v)
+			}
+		}
+	}
+}
+
+// A Compressor reused over inputs of every size (small ones get the sparse
+// reset, large ones the full init) gives each input the output of a fresh
+// Compressor, at every level, with and without SetSkipIncompressible, and
+// its tables are all MATCHFINDER_INITVAL whenever it marks them clean. The
+// assembly loops and the Go ones are both checked.
+func TestSparseClearReuseMatchesFresh(t *testing.T) {
+	ins := sparseClearInputs()
+	for _, asm := range []bool{true, false} {
+		for level := 1; level <= 12; level++ {
+			for _, skip := range []bool{false, true} {
+				name := fmt.Sprintf("asm=%v/level%d/skip=%v", asm, level, skip)
+				withDeflateAsm(asm, func() {
+					t.Run(name, func(t *testing.T) {
+						reused := mustCompressor(t, level)
+						reused.SetSkipIncompressible(skip)
+						var got, want []byte
+						cleanRuns := 0
+						for i, in := range ins {
+							if level >= 10 && len(in) > 40000 && i%2 == 1 {
+								continue // keep the slowest levels' run time down
+							}
+							got = append(got[:0], make([]byte, reused.CompressBound(len(in)))...)
+							want = append(want[:0], make([]byte, len(got))...)
+							fresh := mustCompressor(t, level)
+							fresh.SetSkipIncompressible(skip)
+							n := reused.Compress(got, in)
+							m := fresh.Compress(want, in)
+							if n != m || !bytes.Equal(got[:n], want[:m]) {
+								t.Fatalf("input %d (%d bytes): reused compressor gave %d bytes, fresh %d (or different bytes)",
+									i, len(in), n, m)
+							}
+							what := fmt.Sprintf("input %d (%d bytes)", i, len(in))
+							checkSparseClean(t, reused, what)
+							if reused.pf != nil && reused.pf.mfClean || reused.pg != nil && reused.pg.mfClean ||
+								reused.pnState != nil && reused.pnState.mfClean {
+								cleanRuns++
+							}
+						}
+						if cleanRuns == 0 {
+							t.Fatal("no run used the sparse reset")
+						}
+					})
+				})
+			}
+		}
+	}
+}
+
+// The same for CompressChunk with histories (the streaming Writer and
+// dictionary paths), final and non-final, the history and src adjacent in
+// one buffer or not.
+func TestSparseClearChunkReuseMatchesFresh(t *testing.T) {
+	ins := sparseClearInputs()
+	hists := []int{0, 1, 4, 100, 3000, 12000, matchfinderWindowSize - 10, matchfinderWindowSize}
+	for _, asm := range []bool{true, false} {
+		for level := 1; level <= 12; level++ {
+			name := fmt.Sprintf("asm=%v/level%d", asm, level)
+			withDeflateAsm(asm, func() {
+				t.Run(name, func(t *testing.T) {
+					reused := mustCompressor(t, level)
+					var got, want, buf []byte
+					for i, src := range ins {
+						if len(src) > 20000 && (level >= 10 || i%3 != 0) {
+							continue // the large sizes are covered above
+						}
+						h := hists[i%len(hists)]
+						history := ins[(i+1)%len(ins)]
+						history = history[:min(h, len(history))]
+						final := i%2 == 0
+						if i%4 < 2 { // adjacent in one buffer
+							buf = append(append(buf[:0], history...), src...)
+							history, src = buf[:len(history)], buf[len(history):]
+						}
+						bound := reused.CompressChunkBound(len(src))
+						got = append(got[:0], make([]byte, bound)...)
+						want = append(want[:0], make([]byte, bound)...)
+						reused.SetSkipIncompressible(i%5 == 0)
+						fresh := mustCompressor(t, level)
+						fresh.SetSkipIncompressible(i%5 == 0)
+						n := reused.CompressChunk(got, history, src, final)
+						m := fresh.CompressChunk(want, history, src, final)
+						if n != m || !bytes.Equal(got[:n], want[:m]) {
+							t.Fatalf("input %d (%d bytes, history %d, final %v): reused compressor gave %d bytes, fresh %d "+
+								"(or different bytes)", i, len(src), len(history), final, n, m)
+						}
+						checkSparseClean(t, reused, fmt.Sprintf("input %d", i))
+					}
+				})
+			})
+		}
+	}
+}
+
+// BenchmarkSparseClear compares the full init of each matchfinder's hash
+// tables with the sparse reset after inputs of several sizes (to place the
+// *SparseClearMax limits).
+func BenchmarkSparseClear(b *testing.B) {
+	ht, hc, bt := new(htMatchfinder), new(hcMatchfinder), new(btMatchfinder)
+	b.Run("ht/init", func(b *testing.B) {
+		for b.Loop() {
+			ht.init()
+		}
+	})
+	b.Run("hc/init", func(b *testing.B) {
+		for b.Loop() {
+			hc.init()
+		}
+	})
+	b.Run("bt/init", func(b *testing.B) {
+		for b.Loop() {
+			bt.init()
+		}
+	})
+	for _, n := range []int{1 << 10, 4 << 10, 8 << 10, 12 << 10, 16 << 10, 24 << 10, 32<<10 - 1} {
+		in := jsonLikeInput(1, n)
+		b.Run(fmt.Sprintf("ht/sparse/%d", n), func(b *testing.B) {
+			for b.Loop() {
+				ht.clearBuckets(in)
+			}
+		})
+		b.Run(fmt.Sprintf("hc/sparse/%d", n), func(b *testing.B) {
+			for b.Loop() {
+				hc.clearBuckets(in)
+			}
+		})
+		b.Run(fmt.Sprintf("bt/sparse/%d", n), func(b *testing.B) {
+			for b.Loop() {
+				bt.clearBuckets(in)
+			}
+		})
+	}
+}

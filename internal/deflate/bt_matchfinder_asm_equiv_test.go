@@ -49,6 +49,9 @@ func newBtAsmEnv(t testing.TB, maxIn int) *btAsmEnv {
 		e.refC = append(e.refC, mustCompressor(t, level))
 		e.asmC = append(e.asmC, mustCompressor(t, level))
 	}
+	for i := range e.refC { // the final states are compared
+		e.refC[i].keepMatchfinder, e.asmC[i].keepMatchfinder = true, true
+	}
 	e.refDst = make([]byte, e.refC[0].CompressChunkBound(maxIn))
 	e.asmDst = make([]byte, len(e.refDst))
 	return e

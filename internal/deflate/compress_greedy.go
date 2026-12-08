@@ -20,6 +20,11 @@ type greedyState struct {
 	// Matches and literals chosen for the current block (one more for the
 	// final literal run). C: sequences[SEQ_STORE_LENGTH + 1]
 	sequences [seqStoreLength + 1]deflateSequence
+
+	// Not in C: whether every hcMf.hash3Tab and hcMf.hash4Tab entry is
+	// MATCHFINDER_INITVAL (set by Compressor.clearMatchfinder), so that the
+	// next run can skip hc_matchfinder_init.
+	mfClean bool
 }
 
 // greedyLoopState is the state greedyLoopAsm reads and updates (the locals
@@ -160,7 +165,10 @@ func deflateCompressGreedy(c *Compressor, in []byte, os *outputBitstream) {
 	mf := &pg.hcMf
 	stats := &c.splitStats
 
-	mf.init()
+	if !pg.mfClean { // not in C: clean means the tables are as init leaves them
+		mf.init()
+	}
+	pg.mfClean = false
 	// deviation from C: CompressChunk's history in[:c.histLen] is run
 	// through the matchfinder (not output), so matches may reach into it.
 	// (Through copies: taking the address of inCurBase or of the hashes

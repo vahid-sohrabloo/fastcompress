@@ -78,6 +78,11 @@ type nearOptimalState struct {
 	// local seq_ of deflate_optimize_and_flush_block; kept here so that it
 	// does not escape to the heap per block).
 	onlyLitsSeq [1]deflateSequence
+
+	// Not in C: whether every btMf.hash3Tab and btMf.hash4Tab entry is
+	// MATCHFINDER_INITVAL (set by Compressor.clearMatchfinder), so that the
+	// next run can skip bt_matchfinder_init.
+	mfClean bool
 }
 
 // btMatchLoopState is the state btMatchLoopAsm reads and updates (the
@@ -416,7 +421,10 @@ func deflateCompressNearOptimal(c *Compressor, in []byte, os *outputBitstream) {
 	mf := &ns.btMf
 	stats := &c.splitStats
 
-	mf.init()
+	if !ns.mfClean { // not in C: clean means the tables are as init leaves them
+		mf.init()
+	}
+	ns.mfClean = false
 	// deviation from C: CompressChunk's history in[:c.histLen] is run
 	// through the matchfinder (not output), so matches may reach into it.
 	// The window is slid from position 0 as if C had parsed the history.

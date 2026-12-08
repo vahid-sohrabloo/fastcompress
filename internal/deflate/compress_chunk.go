@@ -76,6 +76,7 @@ func (c *Compressor) CompressChunk(dst, history, src []byte, final bool) int {
 	// (loadLE32) cannot read past the input.
 	c.resetSkip() // not in C (SetSkipIncompressible)
 	c.impl(c, in[:len(in):len(in)], os)
+	c.clearMatchfinder(in) // not in C (matchfinder_clear.go)
 
 	n := c.finishChunk(final)
 	os.out = nil

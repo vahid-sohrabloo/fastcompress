@@ -85,6 +85,7 @@ func runBtmfScript(t testing.TB, script []byte) []byte {
 			out = binary.LittleEndian.AppendUint32(out, nextHashes[1])
 		case 'c':
 			c := mustCompressor(t, int(script[p]))
+			c.keepMatchfinder = true // the final state is compared
 			full := script[p+1] == 1
 			p += 2
 			dst := make([]byte, c.CompressBound(len(buf)))

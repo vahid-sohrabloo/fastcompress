@@ -74,7 +74,10 @@ func deflateCompressLazyGeneric(c *Compressor, in []byte, os *outputBitstream, l
 	mf := &pg.hcMf
 	stats := &c.splitStats
 
-	mf.init()
+	if !pg.mfClean { // not in C: clean means the tables are as init leaves them
+		mf.init()
+	}
+	pg.mfClean = false
 	// deviation from C: CompressChunk's history in[:c.histLen] is run
 	// through the matchfinder (not output), so matches may reach into it.
 	if c.histLen > 0 && inEnd-c.histLen >= 5 {

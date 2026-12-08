@@ -138,6 +138,7 @@ func runHcAsmScript(t testing.TB, env *hcAsmEnv, script []byte) {
 			var st [2]hcMatchfinder
 			for i, on := range []bool{false, true} {
 				c := mustCompressor(t, level)
+				c.keepMatchfinder = true // the final states are compared
 				dst := make([]byte, c.CompressBound(len(ref.buf)))
 				withDeflateAsm(on, func() { out[i] = dst[:c.Compress(dst, ref.buf)] })
 				st[i] = c.pg.hcMf

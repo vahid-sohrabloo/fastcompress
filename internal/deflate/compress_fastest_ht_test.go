@@ -131,6 +131,7 @@ func largePrefixes(n, hist int, short bool) []int {
 
 func TestCompressFastestHtEquiv(t *testing.T) {
 	c := mustCompressor(t, 1)
+	c.keepMatchfinder = true // the final state is compared
 	ref := new(htMatchfinder)
 	small, large := fastestHtInputs()
 	dst := make([]byte, c.CompressBound(300000))
