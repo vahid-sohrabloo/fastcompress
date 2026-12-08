@@ -45,6 +45,7 @@ func newFastestAsmEnv(t testing.TB, maxIn int) *fastestAsmEnv {
 		asmC:     mustCompressor(t, 1),
 	}
 	e.refHeapPf, e.asmHeapPf = e.refC.pf, e.asmC.pf
+	e.refC.keepMatchfinder, e.asmC.keepMatchfinder = true, true // the final states are compared
 	e.refDst = make([]byte, e.refC.CompressChunkBound(maxIn))
 	e.asmDst = make([]byte, len(e.refDst))
 	return e

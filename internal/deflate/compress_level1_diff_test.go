@@ -118,6 +118,7 @@ func TestCompressLevel1RandomMatchLibdeflate(t *testing.T) {
 func TestHtMatchfinderStateMatchLibdeflate(t *testing.T) {
 	creftest.LDBin(t)
 	c := mustCompressor(t, 1)
+	c.keepMatchfinder = true // the final state is compared
 	inputs := []l1Input{{"structured/52", structuredInput(1, 52)}, {"structured/100000", structuredInput(2, 100000)}}
 	for _, cs := range deflatetest.Cases(true) {
 		switch cs.Name {

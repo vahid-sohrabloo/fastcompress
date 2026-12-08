@@ -27,6 +27,11 @@ type fastestState struct {
 	// TestCompressFastestHtEquiv. Not C state, never read by the compressor.
 	endInCurBase int
 	endNextHash  uint32
+
+	// Not in C: whether every htMf.hashTab entry is MATCHFINDER_INITVAL
+	// (set by Compressor.clearMatchfinder), so that the next run can skip
+	// ht_matchfinder_init.
+	mfClean bool
 }
 
 // fastestLoopState is the state fastestLoopAsm reads and updates (the
@@ -81,7 +86,10 @@ func deflateCompressFastest(c *Compressor, in []byte, os *outputBitstream) {
 	pf := c.pf
 	mf := &pf.htMf
 
-	mf.init()
+	if !pf.mfClean { // not in C: clean means the table is as init leaves it
+		mf.init()
+	}
+	pf.mfClean = false
 	// deviation from C: CompressChunk's history in[:c.histLen] is run
 	// through the matchfinder (not output), so matches may reach into it.
 	// (Through a copy of the base: taking inCurBase's address would keep it

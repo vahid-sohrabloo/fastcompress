@@ -119,6 +119,11 @@ type compressorState struct {
 	// turned on).
 	skipIncompressible bool
 	skip               *skipState
+
+	// Not in C, set by tests only: no sparse reset of the matchfinder after
+	// a run (matchfinder_clear.go), so that its final state can be compared
+	// with libdeflate's.
+	keepMatchfinder bool
 }
 
 // NewCompressor allocates a compressor for compression level -1..12: 0 is
@@ -242,8 +247,8 @@ func (c *Compressor) Level() int {
 // returned size, and all of dst after a 0 return, may have been written).
 // The output is byte-identical to libdeflate's (unless
 // SetSkipIncompressible is on, see incompressible.go). A buffer of
-// CompressBound(len(src)) bytes is always large enough. Compress does not
-// allocate.
+// CompressBound(len(src)) bytes is always large enough. dst must not
+// overlap src. Compress does not allocate.
 // port of libdeflate_deflate_compress
 func (c *Compressor) Compress(dst, src []byte) int {
 	// For extremely short inputs, or for compression level 0, just output
@@ -263,6 +268,7 @@ func (c *Compressor) Compress(dst, src []byte) int {
 	// the matchfinders' bounded loads (loadLE32) cannot read past src.
 	c.resetSkip() // not in C (SetSkipIncompressible)
 	c.impl(c, src[:len(src):len(src)], os)
+	c.clearMatchfinder(src) // not in C (matchfinder_clear.go)
 
 	// Return 0 if the output buffer is too small.
 	if os.overflow {
