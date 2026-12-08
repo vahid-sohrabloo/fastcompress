@@ -302,7 +302,8 @@ The whole-buffer API:
 - No allocation per call with reused instances, except when an
   `AppendCompress` / `AppendDecompress` dst lacks the capacity (pool them:
   a level 6 compressor holds about 660 KiB, levels 10..12 about 8.6 MiB,
-  a decompressor 13 KiB); instances are not safe for concurrent use. A
+  plus about 165 KiB once `SetSkipIncompressible` has been turned on, kept
+  and reused if it is turned off and on again, a decompressor 13 KiB); instances are not safe for concurrent use. A
   zero `Compressor` is not usable (use `NewCompressor`); a zero
   `Decompressor` is.
 - dst must not overlap src (for the `Append` forms: the whole capacity of
@@ -314,6 +315,25 @@ The whole-buffer API:
 
 `HuffmanOnly` (-2) is accepted by the streaming `Writer` only; it has no
 libdeflate counterpart, so its output is not compared with libdeflate's.
+
+**Opt-in: skipping incompressible data.** libdeflate runs its full match
+search on random or already-compressed data (JPEG, PNG, video, zip, gzip,
+xz, zstd) and then writes stored blocks anyway, so such input compresses at
+about 100 MB/s at level 6. `SetSkipIncompressible(true)` on a `Compressor`
+or `Writer` (all three packages; off by default) adds a cheap estimate at
+each block (byte histograms and a sampled count of LZ77 repeats) and writes
+the data it deems incompressible as stored blocks without the search:
+several times faster on such data (random bytes: about 8x at level 6).
+On already-compressed files the size stayed within 0.04% of libdeflate's
+(JPEG, PNG, gzip, zip, xz, zstd, random bytes). On data that mixes
+compressible and incompressible parts, each skipped run moves the block
+boundaries around it: up to about 650 bytes per run in our tests, 0.6% at
+most on small (70-200 KB) text/random mixes; typically a fraction of that.
+On data with no incompressible run (all of the generated test corpus'
+compressible cases and all 12 Silesia files at levels 1 and 6) the output is
+byte-identical either way; where it does skip, the output can differ from
+libdeflate's in and around the skipped ranges. Leave it off when you need
+libdeflate's exact bytes.
 
 ### Assembly
 

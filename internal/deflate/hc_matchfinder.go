@@ -83,6 +83,39 @@ func (mf *hcMatchfinder) slideWindow() {
 	matchfinderRebase(mf.nextTab[:])
 }
 
+// skipTo returns the window base for continuing at inNext when the
+// positions from the last one inserted up to inNext were skipped (never
+// inserted; not in C, see incompressible.go): the base advances by whole
+// windows until inNext is less than a window past it, the matchfinder
+// being slid once for one window and its hash tables emptied for more (two
+// slides leave every entry out of range anyway; next_tab is only reached
+// through nodes inserted later, as after init).
+func (mf *hcMatchfinder) skipTo(inBase, inNext int) int {
+	k := (inNext - inBase) / matchfinderWindowSize
+	if k == 1 {
+		mf.slideWindow()
+	} else if k > 1 {
+		mf.init()
+	}
+	return inBase + k*matchfinderWindowSize
+}
+
+// skipRun continues the matchfinder after the run in[start:end] was output
+// without a search (not in C, see incompressible.go): the run's last
+// window of positions is inserted as skipBytes inserts a match's (so that
+// later matches can reach into it as in C), the earlier ones never are. It
+// returns the window base and leaves the hashes of the bytes at end in
+// nextHashes. end + 5 <= len(in).
+func (mf *hcMatchfinder) skipRun(in []byte, inBase, start, end int, nextHashes *[2]uint32) int {
+	p := max(start, end-matchfinderWindowSize)
+	inBase = mf.skipTo(inBase, p)
+	seq := loadLE32(in, p)
+	nextHashes[0] = lzHash(seq&0xFFFFFF, hcMatchfinderHash3Order)
+	nextHashes[1] = lzHash(seq, hcMatchfinderHash4Order)
+	mf.skipBytes(in, &inBase, p, len(in), uint32(end-p), nextHashes)
+	return inBase
+}
+
 // longestMatch finds the longest match longer than bestLen bytes (at most
 // maxLen; the search stops once niceLen is reached; at most maxSearchDepth
 // >= 1 length 4+ candidates are considered) of the bytes at in[inNext:],

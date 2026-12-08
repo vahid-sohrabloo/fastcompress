@@ -49,10 +49,11 @@ func (e *levelError) Unwrap() error { return ErrInvalidLevel }
 //     underlying writer) only when a chunk fills up.
 //   - When at most 1 MiB is written in total and Flush is never called,
 //     the stream is byte-identical to Compress (libdeflate) at the same
-//     level. Larger or flushed streams differ from libdeflate's
-//     (libdeflate has no streaming mode) but always decode with any
-//     DEFLATE decoder. Without Flush the output does not depend on how
-//     the data is split into Write calls.
+//     level (with SetSkipIncompressible off, the default). Larger or
+//     flushed streams differ from libdeflate's (libdeflate has no
+//     streaming mode) but always decode with any DEFLATE decoder. Without
+//     Flush the output does not depend on how the data is split into Write
+//     calls.
 //   - Every chunk that is not the last ends with an empty stored block (a
 //     sync flush, 5 bytes per MiB), as Flush does.
 //   - Flush compresses what is buffered and writes a sync flush (an empty
@@ -68,7 +69,8 @@ func (e *levelError) Unwrap() error { return ErrInvalidLevel }
 //     nothing.
 //
 // Memory: about 2 MiB of buffers (grown on demand, so small streams use
-// less) plus the Compressor of the level (see the package documentation),
+// less) plus the Compressor of the level (see the package documentation;
+// SetSkipIncompressible adds up to about 165 KiB),
 // kept across Reset. A Writer is not safe for concurrent use.
 type Writer struct {
 	w     io.Writer
@@ -122,7 +124,7 @@ func NewWriterDict(w io.Writer, level int, dict []byte) (*Writer, error) {
 // Reset discards the Writer's state (buffered data, sticky error, closed
 // state) and makes it equivalent to the result of NewWriter or
 // NewWriterDict with w and the Writer's level and dictionary, keeping its
-// buffers and Compressor.
+// buffers and Compressor, and the SetSkipIncompressible setting.
 func (z *Writer) Reset(w io.Writer) {
 	z.w = w
 	z.err = nil
@@ -134,6 +136,20 @@ func (z *Writer) Reset(w io.Writer) {
 		z.n = z.hist
 	}
 }
+
+// SetSkipIncompressible turns the incompressible-data shortcut of the
+// Writer's compressor on or off (off by default; see
+// Compressor.SetSkipIncompressible). With it on, chunks holding data that
+// cannot be compressed (random bytes, already-compressed content) are
+// written as stored blocks without the match search, so the stream can
+// differ from libdeflate's. It applies to the data compressed after the
+// call and is kept across Reset. It has no effect at NoCompression and
+// HuffmanOnly.
+func (z *Writer) SetSkipIncompressible(on bool) { z.c.SetSkipIncompressible(on) }
+
+// SkipIncompressible reports whether the incompressible-data shortcut is
+// on (SetSkipIncompressible).
+func (z *Writer) SkipIncompressible() bool { return z.c.SkipIncompressible() }
 
 // grow makes buf hold at least need bytes (at most windowSize+chunkSize),
 // doubling it so the copies stay amortised.

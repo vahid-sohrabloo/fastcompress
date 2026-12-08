@@ -70,7 +70,8 @@ func CompressBound(n int) int {
 
 // A Compressor compresses whole buffers to raw DEFLATE (RFC 1951) at one
 // level. Its output is byte-identical to libdeflate v1.26's
-// libdeflate_deflate_compress at the same level.
+// libdeflate_deflate_compress at the same level (unless
+// SetSkipIncompressible is on).
 //
 // The zero value is not usable (its methods panic); create Compressors
 // with NewCompressor. A Compressor is not safe for concurrent use; use one
@@ -98,6 +99,24 @@ func NewCompressor(level int) (*Compressor, error) {
 // Level returns the effective compression level: 6 for a Compressor created
 // with DefaultCompression, else the level it was created with.
 func (c *Compressor) Level() int { return c.c.Level() }
+
+// SetSkipIncompressible turns the incompressible-data shortcut on or off
+// (off by default). With it on, data that a cheap estimate (byte
+// histograms and a sampled repeat count) deems incompressible, such as
+// random bytes or already-compressed images, video and archives, is
+// written as stored blocks without libdeflate's match search: many times
+// faster on such data. The size stays close to libdeflate's (within a
+// few hundredths of a percent on already-compressed files; each skipped
+// run in mixed data can cost up to several hundred bytes through moved
+// block boundaries). The output then differs from libdeflate's in and
+// around those ranges (it still decodes with any DEFLATE decoder); on data
+// with no such range it is byte-identical either way. Level 0 is
+// unaffected.
+func (c *Compressor) SetSkipIncompressible(on bool) { c.c.SetSkipIncompressible(on) }
+
+// SkipIncompressible reports whether the incompressible-data shortcut is
+// on (SetSkipIncompressible).
+func (c *Compressor) SkipIncompressible() bool { return c.c.SkipIncompressible() }
 
 // Compress compresses src into dst and returns the compressed size. If dst
 // is too small it returns 0 and ErrShortBuffer; a dst of

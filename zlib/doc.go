@@ -12,7 +12,8 @@
 // # Compression
 //
 // Compress writes one complete zlib stream, byte-identical to libdeflate's
-// libdeflate_zlib_compress at the same level: a 2-byte header (deflate
+// libdeflate_zlib_compress at the same level (unless SetSkipIncompressible
+// is on, see package flate): a 2-byte header (deflate
 // with a 32 KiB window, no preset dictionary, FLEVEL 0 at levels 0 and 1, 1
 // at 2..5, 2 at 6 and 7, 3 at 8 and above), the raw DEFLATE data of package
 // flate, and the big-endian Adler-32 of the input. Its CompressBound is

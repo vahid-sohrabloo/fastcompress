@@ -23,6 +23,12 @@
 //   - Compressed output is byte-identical to libdeflate's
 //     libdeflate_deflate_compress at the same level (the tests compare every
 //     level against the C library).
+//   - Opt-in (SetSkipIncompressible on a Compressor or Writer, off by
+//     default): data estimated to be incompressible (random bytes,
+//     already-compressed content) is written as stored blocks without the
+//     match search, many times faster on such data at nearly the same size
+//     (see Compressor.SetSkipIncompressible); the output then differs from
+//     libdeflate's around those ranges only.
 //   - Levels are libdeflate's: NoCompression (0, stored blocks), BestSpeed
 //     (1) .. BestCompression (9), DefaultCompression (-1, which is level 6),
 //     and the extensions Level10..Level12 (MaxLevel), libdeflate's slower
@@ -150,6 +156,11 @@
 //	levels 2..9              656 KiB
 //	levels 10..12            8.6 MiB
 //	Decompressor              13 KiB
+//
+// SetSkipIncompressible(true) adds about 165 KiB to a Compressor (Writer)
+// the first time it is turned on (compressing still never allocates); it
+// is kept after SetSkipIncompressible(false) and reused if the shortcut is
+// turned on again.
 //
 // Compressors and Decompressors are not safe for concurrent use; separate
 // instances may be used concurrently. The zero value of a Decompressor is
