@@ -66,7 +66,7 @@ func BenchmarkCorpusBuckets(b *testing.B) {
 			b.Run(fmt.Sprintf("%s/L%d/AppendCompress", filepath.Base(dir), level), func(b *testing.B) {
 				b.SetBytes(int64(total))
 				out := 0
-				buf := make([]byte, 0, CompressBound(64<<10))
+				buf := make([]byte, 0, c.CompressBound(largest))
 				for b.Loop() {
 					out = 0
 					for _, f := range files {
