@@ -190,6 +190,106 @@ func TestSparseClearChunkReuseMatchesFresh(t *testing.T) {
 	}
 }
 
+// A Compressor reused with SetSmallInputTuning toggled between inputs (on
+// levels 1..4 a small input then hashes with lower orders and empties only
+// the buckets it uses; on levels 5..12 the option has no effect) gives each
+// input the output of a fresh Compressor with the same setting, through
+// Compress and CompressChunk (with and without history), and its tables
+// are all MATCHFINDER_INITVAL across their full size whenever it marks them
+// clean. The assembly loops and the Go ones are both checked.
+func TestSparseClearSmallInputMix(t *testing.T) {
+	r := rand.New(rand.NewPCG(23, 29))
+	type step struct {
+		in    []byte
+		hist  int
+		on    bool
+		final bool
+	}
+	var steps []step
+	for i := range 160 {
+		n := 1 + r.IntN(20000)
+		if i%2 == 0 {
+			n = 1 + r.IntN(5000) // more inputs the sparse reset applies to
+		}
+		var in []byte
+		switch r.IntN(4) {
+		case 0, 1:
+			in = jsonLikeInput(uint64(r.IntN(3)), n) // a few seeds: shared prefixes
+		case 2:
+			in = structuredInput(uint64(r.IntN(2)), n)
+		default:
+			in = bytes.Repeat([]byte("abcabcabd"), n/9+1)[:n]
+		}
+		h := 0
+		if r.IntN(2) == 0 {
+			h = r.IntN(min(n, 8000) + 1)
+		}
+		steps = append(steps, step{in: in, hist: h, on: r.IntN(2) == 0, final: r.IntN(2) == 0})
+	}
+	for _, asm := range []bool{true, false} {
+		for level := 1; level <= 12; level++ {
+			for _, chunk := range []bool{false, true} {
+				name := fmt.Sprintf("asm=%v/level%d/chunk=%v", asm, level, chunk)
+				withDeflateAsm(asm, func() {
+					t.Run(name, func(t *testing.T) {
+						reused := mustCompressor(t, level)
+						var got, want []byte
+						cleanRuns, smallCleanRuns := 0, 0
+						for i, st := range steps {
+							if level >= 10 && len(st.in) > 12000 && i%2 == 1 {
+								continue // keep the slowest levels' run time down
+							}
+							reused.SetSmallInputTuning(st.on)
+							fresh := mustCompressor(t, level)
+							fresh.SetSmallInputTuning(st.on)
+							var n, m int
+							if chunk {
+								history, src := st.in[:st.hist], st.in[st.hist:]
+								bound := reused.CompressChunkBound(len(src))
+								got = append(got[:0], make([]byte, bound)...)
+								want = append(want[:0], make([]byte, bound)...)
+								n = reused.CompressChunk(got, history, src, st.final)
+								m = fresh.CompressChunk(want, history, src, st.final)
+							} else {
+								bound := reused.CompressBound(len(st.in))
+								got = append(got[:0], make([]byte, bound)...)
+								want = append(want[:0], make([]byte, bound)...)
+								n = reused.Compress(got, st.in)
+								m = fresh.Compress(want, st.in)
+							}
+							what := fmt.Sprintf("input %d (%d bytes, history %d, tuning %v)", i, len(st.in), st.hist, st.on)
+							if n != m || !bytes.Equal(got[:n], want[:m]) {
+								t.Fatalf("%s: reused compressor gave %d bytes, fresh %d (or different bytes)", what, n, m)
+							}
+							checkSparseClean(t, reused, what)
+							switch {
+							case reused.pf != nil && reused.pf.mfClean:
+								cleanRuns++
+								if reused.pf.runOrd != htMatchfinderHashOrder {
+									smallCleanRuns++
+								}
+							case reused.pg != nil && reused.pg.mfClean:
+								cleanRuns++
+								if reused.pg.runB4 != hcMatchfinderHash4Order {
+									smallCleanRuns++
+								}
+							case reused.pnState != nil && reused.pnState.mfClean:
+								cleanRuns++
+							}
+						}
+						if cleanRuns == 0 {
+							t.Fatal("no run used the sparse reset")
+						}
+						if level <= 4 && smallCleanRuns == 0 {
+							t.Fatal("no run with the lower orders used the sparse reset")
+						}
+					})
+				})
+			}
+		}
+	}
+}
+
 // BenchmarkSparseClear compares the full init of each matchfinder's hash
 // tables with the sparse reset after inputs of several sizes (to place the
 // *SparseClearMax limits).
@@ -214,12 +314,12 @@ func BenchmarkSparseClear(b *testing.B) {
 		in := jsonLikeInput(1, n)
 		b.Run(fmt.Sprintf("ht/sparse/%d", n), func(b *testing.B) {
 			for b.Loop() {
-				ht.clearBuckets(in)
+				ht.clearBuckets(in, htMatchfinderHashOrder)
 			}
 		})
 		b.Run(fmt.Sprintf("hc/sparse/%d", n), func(b *testing.B) {
 			for b.Loop() {
-				hc.clearBuckets(in)
+				hc.clearBuckets(in, hcMatchfinderHash3Order, hcMatchfinderHash4Order)
 			}
 		})
 		b.Run(fmt.Sprintf("bt/sparse/%d", n), func(b *testing.B) {

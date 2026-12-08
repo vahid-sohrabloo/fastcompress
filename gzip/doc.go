@@ -13,7 +13,7 @@
 //
 // Compress writes one complete gzip member, byte-identical to libdeflate's
 // libdeflate_gzip_compress at the same level (unless SetSkipIncompressible
-// is on, see package flate): a 10-byte header with no
+// or SetSmallInputTuning is on, see package flate): a 10-byte header with no
 // optional fields (no file name, comment, extra field or header CRC), MTIME
 // 0 (no time stamp), XFL 4 at levels 0 and 1 and 2 at levels 8 and above,
 // OS 255 ("unknown"); the raw DEFLATE data of package flate; the CRC-32 and

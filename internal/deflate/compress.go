@@ -124,6 +124,9 @@ type compressorState struct {
 	// a run (matchfinder_clear.go), so that its final state can be compared
 	// with libdeflate's.
 	keepMatchfinder bool
+
+	// Not in C (small_input.go): whether the small-input tuning is on.
+	smallInput bool
 }
 
 // NewCompressor allocates a compressor for compression level -1..12: 0 is
@@ -246,9 +249,9 @@ func (c *Compressor) Level() int {
 // compressed size, or 0 if dst is too small (bytes of dst beyond the
 // returned size, and all of dst after a 0 return, may have been written).
 // The output is byte-identical to libdeflate's (unless
-// SetSkipIncompressible is on, see incompressible.go). A buffer of
-// CompressBound(len(src)) bytes is always large enough. dst must not
-// overlap src. Compress does not allocate.
+// SetSkipIncompressible or SetSmallInputTuning is on, see incompressible.go
+// and small_input.go). A buffer of CompressBound(len(src)) bytes is always
+// large enough. dst must not overlap src. Compress does not allocate.
 // port of libdeflate_deflate_compress
 func (c *Compressor) Compress(dst, src []byte) int {
 	// For extremely short inputs, or for compression level 0, just output

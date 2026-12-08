@@ -54,6 +54,13 @@ func (mf *htMatchfinder) init() {
 	matchfinderInit(mf.hashTab[:])
 }
 
+// initOrder empties the buckets a call with hash order ord (<=
+// HT_MATCHFINDER_HASH_ORDER) uses: the first 1 << ord (not in C, see
+// small_input.go; init for the full order).
+func (mf *htMatchfinder) initOrder(ord uint) {
+	matchfinderInit(mf.hashTab[:htMatchfinderBucketSize<<ord])
+}
+
 // slideWindow rebases every position by MATCHFINDER_WINDOW_SIZE.
 // port of ht_matchfinder_slide_window
 func (mf *htMatchfinder) slideWindow() {
@@ -66,12 +73,12 @@ func (mf *htMatchfinder) slideWindow() {
 // windows until inNext is less than a window past it, the table being slid
 // once for one window and emptied for more (two slides leave every entry
 // out of range anyway).
-func (mf *htMatchfinder) skipTo(inBase, inNext int) int {
+func (mf *htMatchfinder) skipTo(inBase, inNext int, ord uint) int {
 	k := (inNext - inBase) / matchfinderWindowSize
 	if k == 1 {
 		mf.slideWindow()
 	} else if k > 1 {
-		mf.init()
+		mf.initOrder(ord)
 	}
 	return inBase + k*matchfinderWindowSize
 }
@@ -81,12 +88,12 @@ func (mf *htMatchfinder) skipTo(inBase, inNext int) int {
 // window of positions is inserted as skipBytes inserts a match's (so that
 // later matches can reach into it as in C), the earlier ones never are. It
 // returns the window base and leaves the hash of the bytes at end in
-// *nextHash. end + REQUIRED_NBYTES <= len(in).
-func (mf *htMatchfinder) skipRun(in []byte, inBase, start, end int, nextHash *uint32) int {
+// *nextHash. end + REQUIRED_NBYTES <= len(in). ord is the call's hash order.
+func (mf *htMatchfinder) skipRun(in []byte, inBase, start, end int, nextHash *uint32, ord uint) int {
 	p := max(start, end-matchfinderWindowSize)
-	inBase = mf.skipTo(inBase, p)
-	*nextHash = lzHash(loadLE32(in, p), htMatchfinderHashOrder)
-	mf.skipBytes(in, &inBase, p, len(in), uint32(end-p), nextHash)
+	inBase = mf.skipTo(inBase, p, ord)
+	*nextHash = lzHash(loadLE32(in, p), ord)
+	mf.skipBytesOrder(in, &inBase, p, len(in), uint32(end-p), nextHash, ord)
 	return inBase
 }
 
@@ -176,6 +183,13 @@ func (mf *htMatchfinder) longestMatch(in []byte, inBase *int, inNext int, maxLen
 // port of ht_matchfinder_skip_bytes
 func (mf *htMatchfinder) skipBytes(in []byte, inBase *int, inNext, inEnd int, count uint32,
 	nextHash *uint32) {
+	mf.skipBytesOrder(in, inBase, inNext, inEnd, count, nextHash, htMatchfinderHashOrder)
+}
+
+// skipBytesOrder is skipBytes with the hash order ord (not in C, see
+// small_input.go).
+func (mf *htMatchfinder) skipBytesOrder(in []byte, inBase *int, inNext, inEnd int, count uint32,
+	nextHash *uint32, ord uint) {
 	curPos := int32(inNext - *inBase)
 
 	if int(count)+htMatchfinderRequiredNbytes > inEnd-inNext {
@@ -198,7 +212,7 @@ func (mf *htMatchfinder) skipBytes(in []byte, inBase *int, inNext, inEnd int, co
 		b[0] = mfPos(curPos)
 
 		inNext++
-		hash = lzHash(loadLE32(in, inNext), htMatchfinderHashOrder)
+		hash = lzHash(loadLE32(in, inNext), ord)
 		curPos++
 	}
 	*nextHash = hash

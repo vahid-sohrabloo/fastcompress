@@ -71,7 +71,7 @@ func CompressBound(n int) int {
 // A Compressor compresses whole buffers to raw DEFLATE (RFC 1951) at one
 // level. Its output is byte-identical to libdeflate v1.26's
 // libdeflate_deflate_compress at the same level (unless
-// SetSkipIncompressible is on).
+// SetSkipIncompressible or SetSmallInputTuning is on).
 //
 // The zero value is not usable (its methods panic); create Compressors
 // with NewCompressor. A Compressor is not safe for concurrent use; use one
@@ -117,6 +117,24 @@ func (c *Compressor) SetSkipIncompressible(on bool) { c.c.SetSkipIncompressible(
 // SkipIncompressible reports whether the incompressible-data shortcut is
 // on (SetSkipIncompressible).
 func (c *Compressor) SkipIncompressible() bool { return c.c.SkipIncompressible() }
+
+// SetSmallInputTuning turns the small-input tuning on or off (off by
+// default), for many small payloads compressed one by one. With it on,
+// levels 1..4 compress inputs of at most 16 KiB with match-finder hash
+// tables sized to the input instead of libdeflate's fixed 128-192 KiB
+// ones, which every call must clear, and levels 2..4 also with a search
+// tuned for small inputs (longer nice lengths, fewer positions of long
+// matches indexed, no block splitting). On 1-16 KiB JSON this is about
+// 1.2-1.35x faster at levels 2..4 (level 1: 1.05-1.25x, more on smaller
+// inputs) at about the same size: level 3 is 0.1-0.3% smaller, level 1
+// up to 0.2% larger. The output then differs from libdeflate's (it still
+// decodes with any DEFLATE decoder). Other levels and larger inputs are
+// unaffected.
+func (c *Compressor) SetSmallInputTuning(on bool) { c.c.SetSmallInputTuning(on) }
+
+// SmallInputTuning reports whether the small-input tuning is on
+// (SetSmallInputTuning).
+func (c *Compressor) SmallInputTuning() bool { return c.c.SmallInputTuning() }
 
 // Compress compresses src into dst and returns the compressed size. If dst
 // is too small it returns 0 and ErrShortBuffer; a dst of

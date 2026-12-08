@@ -9,7 +9,7 @@ import (
 )
 
 // useGreedyLoopAsm selects greedyLoopAsm for the per-position loop of
-// deflateCompressGreedy while at least DEFLATE_MAX_MATCH_LEN bytes remain.
+// deflateCompressGreedy.
 // It needs only amd64 (the TZCNTs of its search have nonzero operands, where
 // TZCNT equals BSF), so it is always available; the switch exists for the
 // assembly equivalence tests.
@@ -139,10 +139,10 @@ func hcLongestMatch258AsmForTest(mf *hcMatchfinder, in []byte, inBase *int, inNe
 
 // greedyLoopAsm runs the per-position loop of deflateCompressGreedy (search,
 // choose literal or match with the block split statistics, skip) from
-// st.inNext while at least DEFLATE_MAX_MATCH_LEN bytes remain (max_len 258,
-// nice_len st.niceLen), and returns after the first position at which the
-// block may end (st.inNext >= st.inMaxBlockEnd, st.seq >= SEQ_STORE_LENGTH or
-// stats.readyToCheckBlock) or when fewer bytes remain, with st updated, the
+// st.inNext (max_len 258 and nice_len st.niceLen, both lowered by
+// adjust_max_and_nice_len in the last 257 bytes), and returns after the first
+// position at which the block may end (st.inNext >= st.inMaxBlockEnd, st.seq
+// >= SEQ_STORE_LENGTH or stats.readyToCheckBlock), with st updated, the
 // sequences, c.freqs and stats filled like the Go loop would. Its
 // preconditions are listed in the BOUNDS block. C: deflate_compress_greedy
 //
@@ -169,3 +169,54 @@ const useHCSearchAsm = false
 func hcLongestMatchAsm(*hcMatchfinder, []byte, *int, int, uint32, uint32, uint32, uint32, *[2]uint32) (uint32, uint32) {
 	panic("deflate: no assembly search alone")
 }
+
+// hasGreedyLoopAsm reports whether runGreedyLoopAsm has an assembly loop
+// for the hash orders b3 / b4 (and useGreedyLoopAsm is on); if not,
+// deflateCompressGreedy runs its Go loop.
+func hasGreedyLoopAsm(b3, b4 uint) bool {
+	if !useGreedyLoopAsm {
+		return false
+	}
+	return b3 == hcMatchfinderHash3Order && b4 == hcMatchfinderHash4Order ||
+		b3+1 == b4 && b4 >= 11 && b4 <= 14 && smallInsertLimits == asmSmallInsertLimits && smallNoSplit
+}
+
+// asmSmallInsertLimits are the insert limits (MAXINS) of the small-input
+// variants of greedyLoopAsm, by hash4 order.
+var asmSmallInsertLimits = [15]uint32{11: 32, 13: 64, 14: 32}
+
+// runGreedyLoopAsm runs the assembly loop for the hash4 order b4
+// (hasGreedyLoopAsm must hold). The calls are direct, so that the arguments
+// do not escape (a call through a function value would move st to the
+// heap).
+func runGreedyLoopAsm(b4 uint, pg *greedyState, freqs *deflateFreqs, stats *blockSplitStats, in []byte,
+	st *greedyLoopState) {
+	switch b4 {
+	case 11:
+		greedyLoop11Asm(pg, freqs, stats, in, st)
+	case 12:
+		greedyLoop12Asm(pg, freqs, stats, in, st)
+	case 13:
+		greedyLoop13Asm(pg, freqs, stats, in, st)
+	case 14:
+		greedyLoop14Asm(pg, freqs, stats, in, st)
+	default:
+		greedyLoopAsm(pg, freqs, stats, in, st)
+	}
+}
+
+// greedyLoopNAsm (N = 11..14) is greedyLoopAsm with the hash orders N-1 / N
+// instead of HC_MATCHFINDER_HASH3_ORDER / HASH4_ORDER (SetSmallInputTuning;
+// st.nextHash3 / st.nextHash4 are masked to N-1 / N bits on entry).
+//
+//go:noescape
+func greedyLoop11Asm(pg *greedyState, freqs *deflateFreqs, stats *blockSplitStats, in []byte, st *greedyLoopState)
+
+//go:noescape
+func greedyLoop12Asm(pg *greedyState, freqs *deflateFreqs, stats *blockSplitStats, in []byte, st *greedyLoopState)
+
+//go:noescape
+func greedyLoop13Asm(pg *greedyState, freqs *deflateFreqs, stats *blockSplitStats, in []byte, st *greedyLoopState)
+
+//go:noescape
+func greedyLoop14Asm(pg *greedyState, freqs *deflateFreqs, stats *blockSplitStats, in []byte, st *greedyLoopState)

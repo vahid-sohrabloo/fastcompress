@@ -374,3 +374,38 @@ func TestCompressGreedyReuse(t *testing.T) {
 		}
 	}
 }
+
+// calculateMinMatchLen counts the used literals as C's byte loop does, for
+// every number of distinct bytes (all 256 included) and lengths around the
+// 8-byte steps and the 4 KiB limit.
+func TestCalculateMinMatchLenCount(t *testing.T) {
+	r := rand.New(rand.NewPCG(3, 4))
+	for _, n := range []int{512, 513, 519, 520, 1000, 4095, 4096, 4097, 9000} {
+		for k := 1; k <= 256; k += 1 + k/8 {
+			data := make([]byte, n)
+			for i := range data {
+				data[i] = byte(r.IntN(k))
+			}
+			var used [256]bool
+			cnt := uint32(0)
+			for _, b := range data[:min(n, 4096)] {
+				if !used[b] {
+					used[b] = true
+					cnt++
+				}
+			}
+			for _, depth := range []uint32{4, 12, 300} {
+				if got, want := calculateMinMatchLen(data, depth), chooseMinMatchLen(cnt, depth); got != want {
+					t.Fatalf("n=%d k=%d depth=%d: got %d, want %d", n, k, depth, got, want)
+				}
+			}
+		}
+	}
+	all := make([]byte, 600)
+	for i := range all {
+		all[i] = byte(i)
+	}
+	if got := calculateMinMatchLen(all, 300); got != 3 {
+		t.Fatalf("all 256 literals: got %d, want 3", got)
+	}
+}

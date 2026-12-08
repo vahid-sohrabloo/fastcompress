@@ -63,3 +63,13 @@ const (
 //
 //go:noescape
 func fastestLoopAsm(pf *fastestState, freqs *deflateFreqs, in []byte, st *fastestLoopState)
+
+// hasFastestLoopAsm reports whether runFastestLoopAsm has an assembly loop
+// for the hash order ord (only the full one here; and useFastestLoopAsm is
+// on); if not, deflateCompressFastest runs its Go loop.
+func hasFastestLoopAsm(ord uint) bool { return useFastestLoopAsm && ord == htMatchfinderHashOrder }
+
+// runFastestLoopAsm runs fastestLoopAsm (hasFastestLoopAsm(ord) holds).
+func runFastestLoopAsm(_ uint, pf *fastestState, freqs *deflateFreqs, in []byte, st *fastestLoopState) {
+	fastestLoopAsm(pf, freqs, in, st)
+}

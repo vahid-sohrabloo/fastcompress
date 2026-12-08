@@ -25,6 +25,12 @@ type greedyState struct {
 	// MATCHFINDER_INITVAL (set by Compressor.clearMatchfinder), so that the
 	// next run can skip hc_matchfinder_init.
 	mfClean bool
+
+	// Not in C: the hash3 / hash4 orders of the last run (lower with
+	// SetSmallInputTuning), and whether the tables were all
+	// MATCHFINDER_INITVAL when it started; for Compressor.clearMatchfinder.
+	runB3, runB4 uint
+	runClean     bool
 }
 
 // greedyLoopState is the state greedyLoopAsm reads and updates (the locals
@@ -115,14 +121,34 @@ func calculateMinMatchLen(data []byte, maxSearchDepth uint32) uint32 {
 
 	// For an initial approximation, scan the first 4 KiB of data. The
 	// caller may use recalculateMinMatchLen to update min_len later.
+	// (Eight bytes per step, each a byte load and a store, and the flags
+	// summed eight at a time: the byte loop cost several percent of levels
+	// 2..4 on inputs of a few KiB. Extracting the bytes of a 64-bit load
+	// by shifts was 10-20% slower, a 256-bit bitmap several times slower
+	// (its read-modify-writes of the same word form a chain).)
 	var used [256]uint8
-	for _, b := range data[:min(len(data), 4096)] {
+	d := data[:min(len(data), 4096)]
+	for ; len(d) >= 8; d = d[8:] {
+		used[d[0]] = 1
+		used[d[1]] = 1
+		used[d[2]] = 1
+		used[d[3]] = 1
+		used[d[4]] = 1
+		used[d[5]] = 1
+		used[d[6]] = 1
+		used[d[7]] = 1
+	}
+	for _, b := range d {
 		used[b] = 1
 	}
-	numUsedLiterals := uint32(0)
-	for _, u := range used {
-		numUsedLiterals += uint32(u)
+	sum := uint64(0)
+	for i := 0; i < len(used); i += 8 {
+		sum += binary.LittleEndian.Uint64(used[i:])
 	}
+	// Each byte of sum is at most 32: add the bytes pairwise into 16-bit
+	// lanes, then the lanes (the total, at most 256, needs 9 bits).
+	sum = sum&0x00FF00FF00FF00FF + sum>>8&0x00FF00FF00FF00FF
+	numUsedLiterals := uint32(sum * 0x0001000100010001 >> 48)
 	return chooseMinMatchLen(numUsedLiterals, maxSearchDepth)
 }
 
@@ -158,26 +184,48 @@ func deflateCompressGreedy(c *Compressor, in []byte, os *outputBitstream) {
 	inEnd := len(in)
 	inCurBase := 0
 	maxLen := uint32(deflateMaxMatchLen)
-	niceLen := min(c.niceMatchLength, maxLen)
-	maxSearchDepth := c.maxSearchDepth
+	// not in C (SetSmallInputTuning, small_input.go): other search
+	// parameters for a small input.
+	maxSearchDepth, niceLen := c.greedyParams(inEnd)
+	niceLen = min(niceLen, maxLen)
 	var nextHash3, nextHash4 uint32 // C: next_hashes[0], next_hashes[1]
 	pg := c.pg
 	mf := &pg.hcMf
 	stats := &c.splitStats
+	// not in C (SetSmallInputTuning, small_input.go): the hash orders, lower
+	// for a small input; with the full orders the output is C's.
+	b3, b4 := c.hcHashOrders(inEnd)
+	// Whether there is an assembly loop for them in this build.
+	asmLoop := hasGreedyLoopAsm(b3, b4)
+	// Also not in C: how many positions of a match are inserted, and
+	// whether blocks are split.
+	maxInsert := c.smallMaxInsert(inEnd, b4)
+	split := !(c.smallInput && inEnd <= smallInputMax && smallNoSplit)
 
-	if !pg.mfClean { // not in C: clean means the tables are as init leaves them
-		mf.init()
+	// not in C (matchfinder_clear.go): clean means the tables are as init
+	// leaves them, and then need no init for any orders. A partial
+	// initOrder leaves the entries past 1 << b3 / 1 << b4 as they were, so
+	// the run does not start from fully clean tables.
+	startClean := pg.mfClean
+	if !startClean {
+		if b4 == hcMatchfinderHash4Order {
+			mf.init()
+			startClean = true
+		} else {
+			mf.initOrder(b3, b4)
+		}
 	}
 	pg.mfClean = false
+	pg.runB3, pg.runB4, pg.runClean = b3, b4, startClean
 	// deviation from C: CompressChunk's history in[:c.histLen] is run
 	// through the matchfinder (not output), so matches may reach into it.
 	// (Through copies: taking the address of inCurBase or of the hashes
 	// would keep them in memory for the whole function.)
 	if c.histLen > 0 && inEnd-c.histLen >= 5 {
 		seq := loadLE32(in, 0)
-		nextHashes := [2]uint32{lzHash(seq&0xFFFFFF, hcMatchfinderHash3Order), lzHash(seq, hcMatchfinderHash4Order)}
+		nextHashes := [2]uint32{lzHash(seq&0xFFFFFF, b3), lzHash(seq, b4)}
 		histBase := inCurBase
-		mf.skipBytes(in, &histBase, 0, inEnd, uint32(c.histLen), &nextHashes)
+		mf.skipBytesOrder(in, &histBase, 0, inEnd, uint32(c.histLen), &nextHashes, b3, b4)
 		inCurBase = histBase
 		nextHash3, nextHash4 = nextHashes[0], nextHashes[1]
 	}
@@ -198,7 +246,7 @@ func deflateCompressGreedy(c *Compressor, in []byte, os *outputBitstream) {
 					break
 				}
 				nh := [2]uint32{nextHash3, nextHash4}
-				inCurBase = mf.skipRun(in, inCurBase, inNext, end, &nh)
+				inCurBase = mf.skipRun(in, inCurBase, inNext, end, &nh, b3, b4)
 				inNext, nextHash3, nextHash4 = end, nh[0], nh[1]
 				continue
 			}
@@ -211,20 +259,20 @@ func deflateCompressGreedy(c *Compressor, in []byte, os *outputBitstream) {
 		c.beginSequences(&seqs[seq])
 		minLen := calculateMinMatchLen(in[inNext:inMaxBlockEnd], maxSearchDepth)
 		for {
-			if useGreedyLoopAsm && inEnd-inNext >= deflateMaxMatchLen {
-				// The loop below in assembly, while at least
-				// DEFLATE_MAX_MATCH_LEN bytes remain (so maxLen and
-				// niceLen are unchanged); it returns after the first
-				// position at which the block may end, or when fewer
-				// bytes remain, and the Go loop continues from there.
+			if asmLoop {
+				// The loop below in assembly, to the end of the input
+				// (adjust_max_and_nice_len in it); it returns after the
+				// first position at which the block may end, and the Go
+				// loop continues from there. (maxLen and niceLen here
+				// stay unchanged: the Go loop below does not run.)
 				st := greedyLoopState{inNext: inNext, inCurBase: inCurBase, inBlockBegin: inBlockBegin,
 					inMaxBlockEnd: inMaxBlockEnd, seq: seq, nextHash3: nextHash3, nextHash4: nextHash4,
 					minLen: minLen, niceLen: niceLen, maxSearchDepth: maxSearchDepth}
-				greedyLoopAsm(pg, &c.freqs, stats, in, &st)
+				runGreedyLoopAsm(b4, pg, &c.freqs, stats, in, &st)
 				inNext, inCurBase, seq, nextHash3, nextHash4 = st.inNext, st.inCurBase, st.seq, st.nextHash3,
 					st.nextHash4
 				if inNext >= inMaxBlockEnd || seq >= seqStoreLength ||
-					(stats.readyToCheckBlock(inBlockBegin, inNext, inEnd) &&
+					(split && stats.readyToCheckBlock(inBlockBegin, inNext, inEnd) &&
 						stats.doEndBlockCheck(uint32(inNext-inBlockBegin))) {
 					break
 				}
@@ -245,7 +293,7 @@ func deflateCompressGreedy(c *Compressor, in []byte, os *outputBitstream) {
 			var length, offset uint32
 		search:
 			for {
-				if useHCSearchAsm {
+				if useHCSearchAsm && b4 == hcMatchfinderHash4Order {
 					nh := [2]uint32{nextHash3, nextHash4}
 					length, offset = hcLongestMatchAsm(mf, in, &inCurBase, inNext, minLen-1, maxLen, niceLen,
 						maxSearchDepth, &nh)
@@ -273,8 +321,8 @@ func deflateCompressGreedy(c *Compressor, in []byte, os *outputBitstream) {
 				}
 
 				// Get the precomputed hash codes.
-				hash3 := nextHash3 & hcHash3Mask
-				hash4 := nextHash4 & hcHash4Mask
+				hash3 := nextHash3 & hcHash3Mask // (< 1 << b3)
+				hash4 := nextHash4 & hcHash4Mask // (< 1 << b4)
 
 				// From the hash buckets, get the first node of each linked list.
 				curNode3 := mf.hash3Tab[hash3]
@@ -291,8 +339,8 @@ func deflateCompressGreedy(c *Compressor, in []byte, os *outputBitstream) {
 
 				// Compute the next hash codes.
 				nextHashseq := loadLE32(in, inNext+1)
-				nextHash3 = lzHash(nextHashseq&0xFFFFFF, hcMatchfinderHash3Order)
-				nextHash4 = lzHash(nextHashseq, hcMatchfinderHash4Order)
+				nextHash3 = lzHash(nextHashseq&0xFFFFFF, b3)
+				nextHash4 = lzHash(nextHashseq, b4)
 
 				var matchptr int
 				if bestLen < 4 { // No match of length >= 4 found yet?
@@ -410,7 +458,10 @@ func deflateCompressGreedy(c *Compressor, in []byte, os *outputBitstream) {
 				skipNext := inNext + 1
 				if count := length - 1; int(count)+5 <= inEnd-skipNext {
 					curPos := uint32(skipNext - inCurBase)
-					next := in[skipNext+1 : skipNext+int(count)+4]
+					// not in C (SetSmallInputTuning): only the first
+					// maxInsert positions of a long match are inserted.
+					ins := min(count, maxInsert)
+					next := in[skipNext+1 : skipNext+int(ins)+4]
 					for len(next) >= 4 {
 						if curPos == matchfinderWindowSize {
 							mf.slideWindow()
@@ -423,9 +474,16 @@ func deflateCompressGreedy(c *Compressor, in []byte, os *outputBitstream) {
 
 						nextHashseq := binary.LittleEndian.Uint32(next)
 						next = next[1:]
-						nextHash3 = lzHash(nextHashseq&0xFFFFFF, hcMatchfinderHash3Order)
-						nextHash4 = lzHash(nextHashseq, hcMatchfinderHash4Order)
+						nextHash3 = lzHash(nextHashseq&0xFFFFFF, b3)
+						nextHash4 = lzHash(nextHashseq, b4)
 						curPos++
+					}
+					if ins != count {
+						// The hashes of the bytes after the match (no
+						// slide was skipped: small inputs only).
+						seq := loadLE32(in, inNext+int(length))
+						nextHash3 = lzHash(seq&0xFFFFFF, b3)
+						nextHash4 = lzHash(seq, b4)
 					}
 				}
 				inNext += int(length)
@@ -439,7 +497,7 @@ func deflateCompressGreedy(c *Compressor, in []byte, os *outputBitstream) {
 			// should_end_block, written out so that the per-position
 			// ready_to_check_block test is inlined.
 			if inNext >= inMaxBlockEnd || seq >= seqStoreLength ||
-				(stats.readyToCheckBlock(inBlockBegin, inNext, inEnd) &&
+				(split && stats.readyToCheckBlock(inBlockBegin, inNext, inEnd) &&
 					stats.doEndBlockCheck(uint32(inNext-inBlockBegin))) {
 				break
 			}

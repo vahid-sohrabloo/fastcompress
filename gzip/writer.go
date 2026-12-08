@@ -63,7 +63,7 @@ func (e *levelError) Unwrap() error { return ErrInvalidLevel }
 // most 1 MiB, without Flush and with a zero Header except OS 255 (as
 // NewWriter sets it), writes the bytes of Compress (libdeflate's
 // libdeflate_gzip_compress) at the same level (with SetSkipIncompressible
-// off, the default). XFL is libdeflate's (4 at
+// and SetSmallInputTuning off, the defaults). XFL is libdeflate's (4 at
 // levels 0 and 1, 2 from level 8, else 0; 0 for HuffmanOnly), which differs
 // from the standard library's at level 0 (it writes 0) and level 8 (0).
 //
@@ -109,8 +109,8 @@ func NewWriterLevel(w io.Writer, level int) (*Writer, error) {
 
 // Reset discards the Writer's state and makes it equivalent to NewWriterLevel
 // with w and the Writer's level: the Header is reset to OS 255 and nothing
-// else, the buffers and compressor are kept, and so is the
-// SetSkipIncompressible setting.
+// else, the buffers and compressor are kept, and so are the
+// SetSkipIncompressible and SetSmallInputTuning settings.
 func (z *Writer) Reset(w io.Writer) {
 	z.Header = Header{OS: osUnknown}
 	z.w = w
@@ -128,6 +128,17 @@ func (z *Writer) SetSkipIncompressible(on bool) { z.fw.SetSkipIncompressible(on)
 // SkipIncompressible reports whether the incompressible-data shortcut is
 // on (SetSkipIncompressible).
 func (z *Writer) SkipIncompressible() bool { return z.fw.SkipIncompressible() }
+
+// SetSmallInputTuning turns the small-input tuning of the Writer's
+// compressor on or off (off by default; see Compressor.SetSmallInputTuning).
+// It applies to chunks of at most 16 KiB (history included) compressed
+// after the call, so in practice to streams of at most 16 KiB, and is kept
+// across Reset.
+func (z *Writer) SetSmallInputTuning(on bool) { z.fw.SetSmallInputTuning(on) }
+
+// SmallInputTuning reports whether the small-input tuning is on
+// (SetSmallInputTuning).
+func (z *Writer) SmallInputTuning() bool { return z.fw.SmallInputTuning() }
 
 // xfl is libdeflate's XFL for the level (libdeflate_gzip_compress), and 0
 // for HuffmanOnly (as the standard library writes).

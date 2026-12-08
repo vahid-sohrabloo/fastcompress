@@ -78,6 +78,8 @@ func deflateCompressLazyGeneric(c *Compressor, in []byte, os *outputBitstream, l
 		mf.init()
 	}
 	pg.mfClean = false
+	// not in C (matchfinder_clear.go): the full orders, from clean tables
+	pg.runB3, pg.runB4, pg.runClean = hcMatchfinderHash3Order, hcMatchfinderHash4Order, true
 	// deviation from C: CompressChunk's history in[:c.histLen] is run
 	// through the matchfinder (not output), so matches may reach into it.
 	if c.histLen > 0 && inEnd-c.histLen >= 5 {
@@ -102,7 +104,8 @@ func deflateCompressLazyGeneric(c *Compressor, in []byte, os *outputBitstream, l
 				if end == inEnd || os.overflow {
 					break
 				}
-				inCurBase = mf.skipRun(in, inCurBase, inNext, end, &nextHashes)
+				inCurBase = mf.skipRun(in, inCurBase, inNext, end, &nextHashes, hcMatchfinderHash3Order,
+					hcMatchfinderHash4Order)
 				inNext = end
 				continue
 			}

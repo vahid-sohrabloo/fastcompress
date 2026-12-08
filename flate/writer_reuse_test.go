@@ -11,8 +11,10 @@ import (
 // A Writer reused through Reset (with and without a dictionary, with
 // flushes after pieces of every size, so that its compressor sees small and
 // large chunks with and without history in any order) writes each stream
-// byte for byte as a fresh Writer does. This covers the matchfinder's sparse
-// reset across CompressChunk calls.
+// byte for byte as a fresh Writer does, with SetSmallInputTuning toggled
+// between streams (the fresh Writer set the same way). This covers the
+// matchfinder's sparse reset across CompressChunk calls, and its
+// interaction with the lower hash orders of the small-input tuning.
 func TestWriterReuseMatchesFresh(t *testing.T) {
 	sizes := []int{1, 60, 500, 1500, 3000, 4096, 4097, 6000, 8192, 8193, 12000, 20000, 32767, 32768, 32769, 50000}
 	dicts := [][]byte{nil, streamData(91, 100), streamData(92, 5000), streamData(93, 40000)}
@@ -40,6 +42,9 @@ func TestWriterReuseMatchesFresh(t *testing.T) {
 					if err != nil {
 						t.Fatal(err)
 					}
+					on := (stream+di)%2 == 1
+					fresh.SetSmallInputTuning(on)
+					reused.SetSmallInputTuning(on)
 					got.Reset()
 					reused.Reset(&got)
 					for k, p := range pieces {
@@ -61,8 +66,8 @@ func TestWriterReuseMatchesFresh(t *testing.T) {
 						t.Fatal(err)
 					}
 					if !bytes.Equal(got.Bytes(), want.Bytes()) {
-						t.Fatalf("stream %d: reused Writer wrote %d bytes, fresh %d (or different bytes)", stream,
-							got.Len(), want.Len())
+						t.Fatalf("stream %d (tuning %v): reused Writer wrote %d bytes, fresh %d (or different bytes)",
+							stream, on, got.Len(), want.Len())
 					}
 				}
 			})
