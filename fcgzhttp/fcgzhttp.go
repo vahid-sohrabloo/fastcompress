@@ -125,7 +125,9 @@
 // Encoders are pooled per level and go back to the pool when the handler
 // returns, also when it panics. The output is the same as a new gzip.Writer
 // or zstd.Encoder at that level, which compresses on the calling goroutine
-// (zstd.WithEncoderConcurrency(1)).
+// (zstd.WithEncoderConcurrency(1)), except that the gzip encoder skips the
+// match search on data that does not compress (GzipSkipIncompressible, on
+// by default), which costs up to about 165 KiB more per gzip encoder.
 //
 // Version 0.2.0 replaced the v0.1 adapter for
 // github.com/klauspost/compress/gzhttp (the Gzip and Zstd factories) with
@@ -184,6 +186,7 @@ type config struct {
 	types      []string // patterns as given; validated by New
 	allow      bool     // types is an allow list, not an except list
 	preferZstd bool
+	gzipSkip   bool
 
 	patterns []mediaPattern
 	zstd     *zstdPools
@@ -252,6 +255,18 @@ func ExceptContentTypes(types []string) Option {
 // accepts both with the same q-value.
 func PreferZstd(prefer bool) Option { return func(c *config) { c.preferZstd = prefer } }
 
+// GzipSkipIncompressible turns the gzip encoder's incompressible-data
+// shortcut on (true, the default) or off (gzip.Writer.SetSkipIncompressible).
+// With it on, parts of a body that do not compress (random bytes, or
+// already-compressed data under a Content-Type that is not excepted) are
+// sent as stored blocks without the match search: random data compresses
+// about 8 times faster at level 6, while a body with nothing incompressible
+// in it comes out the same.
+// Where it skips, the output can differ from libdeflate's in and around
+// the skipped ranges; turn it off for libdeflate's exact bytes. It has no
+// effect at NoCompression and HuffmanOnly.
+func GzipSkipIncompressible(on bool) Option { return func(c *config) { c.gzipSkip = on } }
+
 // New returns middleware that compresses responses as the package
 // documentation describes. It returns an error for an invalid option: a
 // level or window out of range, a negative MinSize, both codings disabled,
@@ -263,6 +278,7 @@ func New(opts ...Option) (func(http.Handler) http.Handler, error) {
 		minSize:    defaultMinSize,
 		types:      defaultExcept,
 		preferZstd: true,
+		gzipSkip:   true,
 	}
 	for _, o := range opts {
 		o(c)
@@ -797,7 +813,7 @@ func (w *responseWriter) commit(d state) error {
 			if w.coding == codingZstd {
 				w.enc = w.cfg.zstd.get(w.rw, w.cfg.zstdLevel)
 			} else {
-				w.enc = newGzipWriter(w.rw, w.cfg.gzipLevel)
+				w.enc = newGzipWriter(w.rw, w.cfg.gzipLevel, w.cfg.gzipSkip)
 			}
 		}
 	case statePlain:
@@ -1096,8 +1112,9 @@ type gzipWriter struct {
 }
 
 // newGzipWriter returns a pooled gzip writer at level (in range), writing
-// to w.
-func newGzipWriter(w io.Writer, level int) *gzipWriter {
+// to w, with the incompressible-data shortcut set to skip. The pools are
+// shared by every New, so the setting is made on each writer taken.
+func newGzipWriter(w io.Writer, level int, skip bool) *gzipWriter {
 	pool := &gzipPools[level-GzipMinLevel]
 	gw, _ := pool.Get().(*gzip.Writer)
 	if gw == nil {
@@ -1105,6 +1122,11 @@ func newGzipWriter(w io.Writer, level int) *gzipWriter {
 		gw, _ = gzip.NewWriterLevel(w, level)
 	} else {
 		gw.Reset(w)
+	}
+	// The shortcut does nothing at these two levels; setting it there would
+	// only allocate its tables.
+	if level != gzip.NoCompression && level != gzip.HuffmanOnly && gw.SkipIncompressible() != skip {
+		gw.SetSkipIncompressible(skip)
 	}
 	return &gzipWriter{w: gw, pool: pool}
 }

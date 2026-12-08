@@ -181,6 +181,14 @@ larger than the 8 MiB that HTTP's zstd coding allows (RFC 9659).
 level's own can use less memory per pooled encoder at low and middle
 levels, while a larger one uses more.
 
+The gzip encoder skips the match search on parts of a body that do not
+compress (`SetSkipIncompressible`, see
+[DEFLATE, gzip and zlib](#deflate-gzip-and-zlib)), on by default, so a random or
+already-compressed body sent under a type that is not excepted costs far
+less CPU. A body with nothing incompressible in it comes out the same.
+`fcgzhttp.GzipSkipIncompressible(false)` turns it off, for libdeflate's
+exact bytes.
+
 fcgzhttp v0.2.0 replaced the v0.1 API, an adapter that plugged these
 encoders into another middleware, with this one; the `Gzip`, `Zstd` and
 `ZstdWithWindow` factories are gone.
