@@ -189,6 +189,24 @@ less CPU. A body with nothing incompressible in it comes out the same.
 `fcgzhttp.GzipSkipIncompressible(false)` turns it off, for libdeflate's
 exact bytes.
 
+On the client side, `fcgzhttp.Transport` wraps an `http.RoundTripper` (nil
+for `http.DefaultTransport`) the way `gzhttp.Transport` from
+klauspost/compress does, with the same options, named the same:
+
+```go
+client := &http.Client{Transport: fcgzhttp.Transport(nil,
+	fcgzhttp.TransportEnableZstd(false))}
+```
+
+It adds Accept-Encoding to requests that have none (and are not HEAD or
+Range requests), decodes gzip and zstd responses with pooled decoders as the
+body is read, and removes Content-Encoding and Content-Length from them. A
+request that sets Accept-Encoding itself gets its response as it was sent.
+On gzip-encoded JSON responses of 1 to 64 KiB (bid requests from a real
+OpenRTB service), a round trip that reads the whole body is 1.4 to 3.1
+times as fast as with `gzhttp.Transport` v1.20.5 (more for larger bodies),
+on one core of an AMD EPYC 9454P ([bench/fcgzhttp](bench/fcgzhttp)).
+
 fcgzhttp v0.2.0 replaced the v0.1 API, an adapter that plugged these
 encoders into another middleware, with this one; the `Gzip`, `Zstd` and
 `ZstdWithWindow` factories are gone.
