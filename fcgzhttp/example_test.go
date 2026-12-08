@@ -8,16 +8,12 @@ import (
 	"net/http/httptest"
 	"strings"
 
-	"github.com/klauspost/compress/gzhttp"
 	"github.com/vahid-sohrabloo/fastcompress/fcgzhttp"
 	"github.com/vahid-sohrabloo/fastcompress/zstd"
 )
 
 func Example() {
-	wrap, err := gzhttp.NewWrapper(
-		gzhttp.Implementation(fcgzhttp.Gzip),
-		gzhttp.ZstdImplementation(fcgzhttp.Zstd),
-	)
+	wrap, err := fcgzhttp.New(fcgzhttp.ZstdLevel(3))
 	if err != nil {
 		log.Fatal(err)
 	}
@@ -27,7 +23,7 @@ func Example() {
 	}))
 
 	req := httptest.NewRequest("GET", "/", nil)
-	req.Header.Set("Accept-Encoding", "zstd")
+	req.Header.Set("Accept-Encoding", "gzip, zstd")
 	rec := httptest.NewRecorder()
 	handler.ServeHTTP(rec, req)
 
@@ -40,6 +36,9 @@ func Example() {
 	if err != nil {
 		log.Fatal(err)
 	}
-	fmt.Println(rec.Header().Get("Content-Encoding"), rec.Body.Len() < len(body), len(body))
-	// Output: zstd true 2600
+	fmt.Println(rec.Header().Get("Content-Encoding"), rec.Header().Get("Vary"))
+	fmt.Println(rec.Body.Len() < len(body), len(body))
+	// Output:
+	// zstd Accept-Encoding
+	// true 2600
 }
