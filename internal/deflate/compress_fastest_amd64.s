@@ -103,13 +103,8 @@ TEXT ·fastestLoopAsm(SB), NOSPLIT, $16-48
 #include "compress_fastest_loop_amd64.h"
 #undef HTORD
 
-// fastestLoopNAsm (N = 10..14) is fastestLoopAsm with hash order N (not in
+// fastestLoopNAsm (N = 11..14) is fastestLoopAsm with hash order N (not in
 // C: SetSmallInputTuning, small_input.go).
-TEXT ·fastestLoop10Asm(SB), NOSPLIT, $16-48
-#define HTORD 10
-#include "compress_fastest_loop_amd64.h"
-#undef HTORD
-
 TEXT ·fastestLoop11Asm(SB), NOSPLIT, $16-48
 #define HTORD 11
 #include "compress_fastest_loop_amd64.h"

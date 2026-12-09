@@ -69,7 +69,7 @@ func fastestLoopAsm(pf *fastestState, freqs *deflateFreqs, in []byte, st *fastes
 // for the hash order ord (and useFastestLoopAsm is on); if not,
 // deflateCompressFastest runs its Go loop.
 func hasFastestLoopAsm(ord uint) bool {
-	return useFastestLoopAsm && (ord == htMatchfinderHashOrder || ord >= 10 && ord <= 14)
+	return useFastestLoopAsm && (ord == htMatchfinderHashOrder || ord >= smallMinOrder && ord <= 14)
 }
 
 // runFastestLoopAsm runs the assembly loop for the hash order ord
@@ -78,8 +78,6 @@ func hasFastestLoopAsm(ord uint) bool {
 // to the heap).
 func runFastestLoopAsm(ord uint, pf *fastestState, freqs *deflateFreqs, in []byte, st *fastestLoopState) {
 	switch ord {
-	case 10:
-		fastestLoop10Asm(pf, freqs, in, st)
 	case 11:
 		fastestLoop11Asm(pf, freqs, in, st)
 	case 12:
@@ -93,13 +91,10 @@ func runFastestLoopAsm(ord uint, pf *fastestState, freqs *deflateFreqs, in []byt
 	}
 }
 
-// fastestLoopNAsm (N = 10..14) is fastestLoopAsm with the hash order N
+// fastestLoopNAsm (N = 11..14, smallMinOrder and up) is fastestLoopAsm with the hash order N
 // instead of HT_MATCHFINDER_HASH_ORDER (SetSmallInputTuning; st.nextHash is
 // masked to N bits on entry).
 //
-//go:noescape
-func fastestLoop10Asm(pf *fastestState, freqs *deflateFreqs, in []byte, st *fastestLoopState)
-
 //go:noescape
 func fastestLoop11Asm(pf *fastestState, freqs *deflateFreqs, in []byte, st *fastestLoopState)
 
