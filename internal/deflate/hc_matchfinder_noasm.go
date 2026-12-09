@@ -34,3 +34,10 @@ const useHCSearchAsm = false
 func hcLongestMatchAsm(*hcMatchfinder, []byte, *int, int, uint32, uint32, uint32, uint32, *[2]uint32) (uint32, uint32) {
 	panic("deflate: no assembly search")
 }
+
+// hasGreedyLoopAsm is false: no assembly greedy loop in this build.
+func hasGreedyLoopAsm(_, _ uint) bool { return false }
+
+// runGreedyLoopAsm is never called (hasGreedyLoopAsm is false).
+func runGreedyLoopAsm(uint, *greedyState, *deflateFreqs, *blockSplitStats, []byte, *greedyLoopState) {
+}

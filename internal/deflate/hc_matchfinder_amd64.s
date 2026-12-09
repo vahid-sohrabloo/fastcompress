@@ -26,7 +26,7 @@
 // ready_to_check_block holds once the block has MIN_BLOCK_LENGTH bytes, at
 // least MIN_BLOCK_LENGTH bytes remain and NUM_OBSERVATIONS_PER_BLOCK_CHECK
 // (512) observations, one per position, are new; within MIN_BLOCK_LENGTH of
-// the input end they run to the last 258 bytes; lazyLoopAsm also returns at
+// the input end they run to its end; lazyLoopAsm also returns at
 // each min_len recalculation. Each position does at most three search
 // walks of at most max_search_depth nodes and at most one window slide of the
 // 256 KiB matchfinder.
@@ -60,6 +60,12 @@
 // struct hcMatchfinder byte offsets (asserted in hc_matchfinder_amd64.go).
 #define HASH4_OFF 65536
 #define NEXT_OFF 196608
+
+// The hash orders of HCSEARCH and HCSEARCH258: HC_MATCHFINDER_HASH3_ORDER /
+// HASH4_ORDER, except in the small-input variants of greedyLoopAsm (see
+// small_input.go), which redefine them.
+#define HC3ORD 15
+#define HC4ORD 16
 
 // HCSEARCH(ML, NL, ns, sl, c4, l4, hv, nb, l5, n5, cd, e8, e1, d24, d16, d8,
 // dd, ed, ot): hc_matchfinder_longest_match written in where it is used (as
@@ -128,8 +134,8 @@ ns: \
 	ANDL    $0xFFFFFF, R11; \
 	IMUL3L  $0x1E35A7BD, R11, R11; \
 	IMUL3L  $0x1E35A7BD, CX, BP; \
-	SHRL    $17, R11; \
-	SHRL    $16, BP; \
+	SHRL    $(32-HC3ORD), R11; \
+	SHRL    $(32-HC4ORD), BP; \
 	PREFETCHT0 (DI)(R11*2); \
 	PREFETCHT0 HASH4_OFF(DI)(BP*2); \
 	CMPL R10, $4; \
@@ -253,7 +259,10 @@ ot:
 // replaced by the next hashes (lz_hash results, so the same bounds hold) with
 // no masking. max_len is the constant 258 (no max_len < 5 exit, lz_extend
 // always starts with the 32-byte step), as gcc folds it into
-// deflate_compress_greedy. Same accesses as HCSEARCH.
+// deflate_compress_greedy. Same accesses as HCSEARCH. HC3ORD / HC4ORD are
+// the hash orders (15 / 16, HC_MATCHFINDER_HASH3_ORDER / HASH4_ORDER, except
+// in the small-input variants of greedyLoopAsm, see small_input.go): the
+// hashes are < 2^HC3ORD / 2^HC4ORD.
 #define HCSEARCH258(NL, ns, sl, c4, l4, hv, nb, l5, n5, cd, e8, e1, d24, d16, d8, dd, ed, ot) \
 	MOVQ BX, CX; \
 	SUBQ R13, CX; \
@@ -297,8 +306,8 @@ ns: \
 	ANDL    $0xFFFFFF, R11; \
 	IMUL3L  $0x1E35A7BD, R11, R11; \
 	IMUL3L  $0x1E35A7BD, CX, BP; \
-	SHRL    $17, R11; \
-	SHRL    $16, BP; \
+	SHRL    $(32-HC3ORD), R11; \
+	SHRL    $(32-HC4ORD), BP; \
 	PREFETCHT0 (DI)(R11*2); \
 	PREFETCHT0 HASH4_OFF(DI)(BP*2); \
 	CMPL R10, $4; \
@@ -563,31 +572,38 @@ lbl: \
 // hc_matchfinder_longest_match (HCSEARCH258, best_len min_len - 1, max_len 258,
 // nice_len, max_search_depth), the literal / match choice,
 // deflate_choose_literal / deflate_choose_match with gather_split_stats
-// (observe_literal / observe_match) and hc_matchfinder_skip_bytes, while at
-// least DEFLATE_MAX_MATCH_LEN bytes remain (so max_len and nice_len are
-// fixed). It returns after the first position at which in_next >=
+// (observe_literal / observe_match) and hc_matchfinder_skip_bytes. While at
+// least DEFLATE_MAX_MATCH_LEN bytes remain max_len is 258 (HCSEARCH258);
+// within the last 257 bytes adjust_max_and_nice_len gives max_len = in_end -
+// in_next and nice_len = min(nice_len, max_len), and the search is HCSEARCH
+// with them. It returns after the first position at which in_next >=
 // in_max_block_end, seq reaches SEQ_STORE_LENGTH or ready_to_check_block holds
-// (the Go loop then runs should_end_block's do_end_block_check), or when fewer
-// bytes remain. Semantics are those of the Go loop of deflateCompressGreedy.
+// (the Go loop then runs should_end_block's do_end_block_check). Semantics
+// are those of the Go loop of deflateCompressGreedy.
 // Registers across positions: DI pg, BX in_next, R13 in_cur_base, R11 / BP
 // next_hashes[0] / [1] (as gcc keeps them; BP as a general register, not a
 // frame pointer: see the file header); the rest of the state is in the frame
 // (C keeps most of it in memory too), and the search clobbers every other
 // register.
 //
-// BOUNDS: preconditions (kept by deflateCompressGreedy): len(in) - st.inNext >=
-// 258; 0 <= st.inNext - st.inCurBase <= 32768; st.inBlockBegin <= st.inNext <
+// BOUNDS: preconditions (kept by deflateCompressGreedy): 0 <= st.inNext -
+// st.inCurBase <= 32768; st.inBlockBegin <= st.inNext <
 // st.inMaxBlockEnd <= len(in); 0 <= st.seq < 50000; 1 <= st.minLen <= 258;
 // st.niceLen <= 258; the matchfinder invariant of hcLongestMatchAsmForTest's
-// BOUNDS. st.nextHash3 / st.nextHash4 are masked to 15 / 16 bits on entry
-// (HCSEARCH258's entry condition; the identity for the lz_hash values Go
-// passes). The loop runs only while in_next <= len(in) - 258 (checked before
-// each position), so the search (HCSEARCH258, max_len 258) reads only inside
-// in (hcLongestMatchAsmForTest's BOUNDS).
+// BOUNDS. st.nextHash3 / st.nextHash4 are masked to HC3ORD / HC4ORD bits on
+// entry (HCSEARCH258's entry condition; the identity for the lz_hash values Go
+// passes). The search is HCSEARCH258 (max_len 258) only while in_next <=
+// len(in) - 258 (checked before each position), else HCSEARCH with max_len =
+// len(in) - in_next >= 1 (in_next < in_max_block_end <= len(in)) and nice_len
+// <= max_len, so both read only inside in (hcLongestMatchAsmForTest's
+// BOUNDS).
 // Other accesses: a literal reads in[in_next]; a skip (only if in_next +
 // length + 5 <= len(in)) reads the 4 bytes at in_next+2+i, i < length-1, all
-// before in_next+length+4 < len(in), and writes hash3Tab/hash4Tab/nextTab at
-// masked indexes (a slide rebases bytes [0, 262144) of pg); sequences[seq]
+// before in_next+length+4 < len(in), and writes hash3Tab/hash4Tab at masked
+// indexes (< 2^HC3ORD / 2^HC4ORD) and nextTab at cur_pos <= 0x7FFF (not
+// masked: cur_pos = in_next - in_cur_base <= 32768 per the entry invariant,
+// and a slide resets it to 0 before a store at 0x8000; a slide rebases bytes
+// [0, 262144) of pg); sequences[seq]
 // and [seq+1] (seq+1 <= 50000, the last index of the 50001-entry array: the
 // loop stops once seq reaches 50000); freqs.litlen[0..255],
 // litlen[257+length_slot <= 285], offset[offset_slot <= 29];
@@ -595,183 +611,52 @@ lbl: \
 // deflateLengthSlot[3..258], deflateOffsetSlot[0..255]; st; the 96-byte frame.
 // C: deflate_compress_greedy (the inner loop of a block)
 TEXT ·greedyLoopAsm(SB), NOSPLIT, $96-56
-	MOVQ pg+0(FP), DI
-	MOVQ freqs+8(FP), AX
-	MOVQ AX, freqs-16(SP)
-	MOVQ stats+16(FP), AX
-	MOVQ AX, stats-24(SP)
-	MOVQ in_base+24(FP), R9
-	MOVQ in_len+32(FP), CX
-	LEAQ (R9)(CX*1), DX
-	MOVQ DX, inend-88(SP)
-	SUBQ $258, DX
-	MOVQ DX, limit-32(SP)
-	MOVQ st+48(FP), AX
-	MOVQ 0(AX), BX
-	ADDQ R9, BX
-	MOVQ 8(AX), R13
-	ADDQ R9, R13
-	MOVQ 16(AX), CX
-	ADDQ R9, CX
-	MOVQ CX, blockbegin-80(SP)
-	MOVQ 24(AX), CX
-	ADDQ R9, CX
-	MOVQ CX, blockend-40(SP)
-	MOVQ 32(AX), CX
-	LEAQ GSEQ_OFF(DI)(CX*8), CX
-	MOVQ CX, seqp-8(SP)
-	LEAQ GSEQ_END(DI), CX
-	MOVQ CX, seqend-48(SP)
-	MOVL 40(AX), R11
-	ANDL $0x7FFF, R11         // next_hashes[0] (masked: HCSEARCH258's entry condition)
-	MOVL 44(AX), BP
-	ANDL $0xFFFF, BP          // next_hashes[1]
-	MOVL 48(AX), CX
-	MOVL CX, minlen-56(SP)
-	MOVL 52(AX), CX
-	MOVL CX, nicelen-64(SP)
-	MOVL 56(AX), CX
-	MOVL CX, depth-60(SP)
+#include "hc_greedy_loop_amd64.h"
+#undef HC3ORD
+#undef HC4ORD
 
-gstep:
-	CMPQ BX, limit-32(SP)
-	JHI  gdone                // fewer than DEFLATE_MAX_MATCH_LEN bytes remain
-	MOVL minlen-56(SP), R10
-	DECL R10                  // best_len = min_len - 1
-	MOVL depth-60(SP), R12
-	HCSEARCH258(nicelen-64(SP), gns, gsl, gc4, gl4, ghv, gnb, gl5, gn5, gcd, ge8, ge1, gd24, gd16, gd8, gdd, ged, got)
+// greedyLoopNAsm (N = 11..14) is greedyLoopAsm with the hash orders N-1 /
+// N, without block split statistics and, for N = 11, 13 and 14, inserting at
+// most MAXINS positions of a match (not in C: SetSmallInputTuning,
+// small_input.go; the limits are smallInsertLimits there).
+#define NOBLOCKSPLIT
+#define HC3ORD 10
+#define HC4ORD 11
+#define MAXINS 32
+TEXT ·greedyLoop11Asm(SB), NOSPLIT, $96-56
+#include "hc_greedy_loop_amd64.h"
+#undef HC3ORD
+#undef HC4ORD
+#undef MAXINS
 
-	// length >= min_len && (length > DEFLATE_MIN_MATCH_LEN || offset <= 4096)
-	CMPL R10, minlen-56(SP)
-	JB   gliteral
-	MOVQ BX, AX
-	SUBQ R8, AX               // offset
-	CMPL R10, $3
-	JA   gmatch
-	CMPQ AX, $4096
-	JA   gliteral
+#define HC3ORD 11
+#define HC4ORD 12
+TEXT ·greedyLoop12Asm(SB), NOSPLIT, $96-56
+#include "hc_greedy_loop_amd64.h"
+#undef HC3ORD
+#undef HC4ORD
 
-gmatch:
-	// deflate_choose_match(c, length, offset, true, &seq)
-	MOVL    $256, CX
-	SUBL    AX, CX
-	SHRL    $29, CX           // n = (256 - offset) >> 29
-	LEAL    -1(AX), DX
-	SHRL    CX, DX
-	LEAQ    ·deflateOffsetSlot(SB), R9
-	MOVBLZX (R9)(DX*1), DX
-	LEAL    (DX)(CX*2), DX    // offset_slot
-	MOVQ    freqs-16(SP), R9
-	LEAQ    ·deflateLengthSlot(SB), CX
-	MOVBLZX (CX)(R10*1), CX
-	INCL    FREQ_LEN(R9)(CX*4) // litlen[DEFLATE_FIRST_LEN_SYM + length_slot]++
-	INCL    FREQ_OFF(R9)(DX*4) // offset[offset_slot]++
-	MOVQ    stats-24(SP), R9
-	CMPL    R10, $9
-	SBBL    CX, CX
-	INCL    CX                // length >= 9
-	INCL    OBS_MATCH(R9)(CX*4) // observe_match
-	INCL    OBS_NUM(R9)
-	MOVQ    seqp-8(SP), R9
-	MOVL    R10, CX
-	SHLL    $23, CX
-	ORL     CX, (R9)          // litrunlen_and_length |= length << SEQ_LENGTH_SHIFT
-	MOVW    AX, 4(R9)
-	MOVW    DX, 6(R9)
-	ADDQ    $8, R9            // seq++
-	MOVL    $0, (R9)
-	MOVQ    R9, seqp-8(SP)
+#define HC3ORD 12
+#define HC4ORD 13
+#define MAXINS 64
+TEXT ·greedyLoop13Asm(SB), NOSPLIT, $96-56
+#include "hc_greedy_loop_amd64.h"
+#undef HC3ORD
+#undef HC4ORD
+#undef MAXINS
 
-	// hc_matchfinder_skip_bytes(in_next + 1, length - 1)
-	LEAQ 5(BX)(R10*1), CX
-	CMPQ CX, inend-88(SP)
-	JHI  gskipdone            // count + 5 > in_end - (in_next + 1)
-	LEAQ 1(BX), CX
-	SUBQ R13, CX              // cur_pos
-	LEAQ 2(BX), SI            // the bytes hashed next
-	LEAL -1(R10), R12         // count
+#define HC3ORD 13
+#define HC4ORD 14
+#define MAXINS 32
+TEXT ·greedyLoop14Asm(SB), NOSPLIT, $96-56
+#include "hc_greedy_loop_amd64.h"
+#undef HC3ORD
+#undef HC4ORD
+#undef MAXINS
 
-gskiploop:
-	CMPL CX, $0x8000
-	JNE  gskipns
-	HCSLIDE(gslide)
-	ADDQ $0x8000, R13
-	XORL CX, CX
-
-gskipns:
-	MOVW   CX, (DI)(R11*2)    // hash3_tab[hash3] = cur_pos
-	MOVW   HASH4_OFF(DI)(BP*2), AX
-	MOVL   CX, DX
-	ANDL   $0x7FFF, DX
-	MOVW   AX, NEXT_OFF(DI)(DX*2) // next_tab[cur_pos] = hash4_tab[hash4]
-	MOVW   CX, HASH4_OFF(DI)(BP*2) // hash4_tab[hash4] = cur_pos
-	MOVL   (SI), R14
-	INCQ   SI
-	MOVL   R14, BP
-	ANDL   $0xFFFFFF, R14
-	IMUL3L $0x1E35A7BD, R14, R11
-	IMUL3L $0x1E35A7BD, BP, BP
-	SHRL   $17, R11
-	SHRL   $16, BP
-	INCL   CX
-	DECL   R12
-	JNZ    gskiploop
-
-gskipdone:
-	ADDQ R10, BX              // in_next += length
-	JMP  gendcheck
-
-gliteral:
-	// deflate_choose_literal(c, *in_next++, true, seq)
-	MOVBLZX (BX), AX
-	MOVQ    freqs-16(SP), R9
-	INCL    (R9)(AX*4)
-	MOVL    AX, CX
-	SHRL    $5, CX
-	ANDL    $6, CX
-	ANDL    $1, AX
-	ORL     AX, CX            // ((lit >> 5) & 0x6) | (lit & 1)
-	MOVQ    stats-24(SP), R9
-	INCL    (R9)(CX*4)        // observe_literal
-	INCL    OBS_NUM(R9)
-	MOVQ    seqp-8(SP), R9
-	INCL    (R9)
-	INCQ    BX
-
-gendcheck:
-	CMPQ BX, blockend-40(SP)
-	JAE  gdone
-	MOVQ seqp-8(SP), R9
-	CMPQ R9, seqend-48(SP)
-	JAE  gdone
-	// ready_to_check_block(&c->split_stats, in_block_begin, in_next, in_end)
-	MOVQ stats-24(SP), R9
-	CMPL OBS_NUM(R9), $512
-	JB   gstep
-	MOVQ BX, CX
-	SUBQ blockbegin-80(SP), CX
-	CMPQ CX, $5000
-	JLT  gstep
-	MOVQ inend-88(SP), CX
-	SUBQ BX, CX
-	CMPQ CX, $5000
-	JLT  gstep
-
-gdone:
-	MOVQ in_base+24(FP), R9
-	MOVQ st+48(FP), AX
-	SUBQ R9, BX
-	MOVQ BX, 0(AX)
-	SUBQ R9, R13
-	MOVQ R13, 8(AX)
-	MOVQ seqp-8(SP), CX
-	LEAQ GSEQ_OFF(DI), DX
-	SUBQ DX, CX
-	SHRQ $3, CX
-	MOVQ CX, 32(AX)
-	MOVL R11, 40(AX)
-	MOVL BP, 44(AX)
-	RET
+#undef NOBLOCKSPLIT
+#define HC3ORD 15
+#define HC4ORD 16
 
 // The lazy loop's frame slots (seqp, freqs and stats at the greedy loop's
 // offsets, which the L* macros use).
@@ -861,18 +746,59 @@ lbl:
 	CMPL DX, $thr; \
 	JLE  nl
 
-// LSKIP(lp, sl, ns, dn): hc_matchfinder_skip_bytes(in_next, R12 count >= 1)
-// (nothing if count + 5 > in_end - in_next), then in_next += count; clobbers
-// AX, CX, DX, SI, R9, R12, R14, R15, X0-X4.
-#define LSKIP(lp, sl, ns, dn) \
-	MOVL   R12, cnt-108(SP); \
-	LEAQ   5(BX)(R12*1), CX; \
-	CMPQ   CX, inend-32(SP); \
-	JHI    dn; \
-	MOVQ   BX, CX; \
-	SUBQ   R13, CX; \
-	LEAQ   1(BX), SI; \
+// LSKIP(lp, rs, p1, sl, ns, dn): hc_matchfinder_skip_bytes(in_next, R12
+// count >= 1) (nothing if count + 5 > in_end - in_next), then in_next +=
+// count; clobbers AX, CX, DX, SI, R8, R9, R12, R14, R15, X0-X4 (R8 is dead
+// after the match: the next search sets it). Two positions per step while
+// both are left and neither needs a slide, then one per step with the slide
+// check, as in the skip of greedyLoopAsm (hc_greedy_loop_amd64.h, which
+// explains it).
+#define LSKIP(lp, rs, p1, sl, ns, dn) \
+	MOVL    R12, cnt-108(SP); \
+	LEAQ    5(BX)(R12*1), CX; \
+	CMPQ    CX, inend-32(SP); \
+	JHI     dn; \
+	MOVQ    BX, CX; \
+	SUBQ    R13, CX; \
+	ADDL    CX, R12; \
+	MOVL    $0x8000, R15; \
+	CMPL    R12, R15; \
+	CMOVLLT R12, R15; \
+	SUBL    $2, R15; \
+	CMPL    CX, R15; \
+	JGT     rs; \
 lp: \
+	MOVL    1(R13)(CX*1), R14; \
+	MOVL    2(R13)(CX*1), SI; \
+	IMUL3L  $0x1E35A7BD, R14, R9; \
+	ANDL    $0xFFFFFF, R14; \
+	IMUL3L  $0x1E35A7BD, R14, R8; \
+	SHRL    $(32-HC4ORD), R9; \
+	SHRL    $(32-HC3ORD), R8; \
+	MOVWLZX HASH4_OFF(DI)(BP*2), AX; \
+	MOVWLZX HASH4_OFF(DI)(R9*2), DX; \
+	CMPL    R9, BP; \
+	CMOVLEQ CX, DX; \
+	MOVW    CX, (DI)(R11*2); \
+	MOVW    AX, NEXT_OFF(DI)(CX*2); \
+	MOVW    CX, HASH4_OFF(DI)(BP*2); \
+	LEAL    1(CX), AX; \
+	MOVW    AX, (DI)(R8*2); \
+	MOVW    DX, NEXT_OFF+2(DI)(CX*2); \
+	MOVW    AX, HASH4_OFF(DI)(R9*2); \
+	IMUL3L  $0x1E35A7BD, SI, BP; \
+	ANDL    $0xFFFFFF, SI; \
+	IMUL3L  $0x1E35A7BD, SI, R11; \
+	SHRL    $(32-HC4ORD), BP; \
+	SHRL    $(32-HC3ORD), R11; \
+	ADDL    $2, CX; \
+	CMPL    CX, R15; \
+	JLE     lp; \
+rs: \
+	SUBL    CX, R12; \
+	JEQ     dn; \
+	LEAQ    1(R13)(CX*1), SI; \
+p1: \
 	CMPL   CX, $0x8000; \
 	JNE    ns; \
 	MOVL   $0x80008000, DX; \
@@ -899,23 +825,20 @@ sl: \
 	ADDQ   $0x8000, R13; \
 	XORL   CX, CX; \
 ns: \
-	MOVW   CX, (DI)(R11*2); \
-	MOVW   HASH4_OFF(DI)(BP*2), AX; \
-	MOVL   CX, DX; \
-	ANDL   $0x7FFF, DX; \
-	MOVW   AX, NEXT_OFF(DI)(DX*2); \
-	MOVW   CX, HASH4_OFF(DI)(BP*2); \
-	MOVL   (SI), R14; \
-	INCQ   SI; \
-	MOVL   R14, BP; \
-	ANDL   $0xFFFFFF, R14; \
-	IMUL3L $0x1E35A7BD, R14, R11; \
-	IMUL3L $0x1E35A7BD, BP, BP; \
-	SHRL   $17, R11; \
-	SHRL   $16, BP; \
-	INCL   CX; \
-	DECL   R12; \
-	JNZ    lp; \
+	MOVW    CX, (DI)(R11*2); \
+	MOVWLZX HASH4_OFF(DI)(BP*2), AX; \
+	MOVW    AX, NEXT_OFF(DI)(CX*2); \
+	MOVW    CX, HASH4_OFF(DI)(BP*2); \
+	MOVL    (SI), R14; \
+	INCQ    SI; \
+	IMUL3L  $0x1E35A7BD, R14, BP; \
+	ANDL    $0xFFFFFF, R14; \
+	IMUL3L  $0x1E35A7BD, R14, R11; \
+	SHRL    $(32-HC4ORD), BP; \
+	SHRL    $(32-HC3ORD), R11; \
+	INCL    CX; \
+	DECL    R12; \
+	JNZ     p1; \
 dn: \
 	MOVL   cnt-108(SP), CX; \
 	ADDQ   CX, BX
@@ -954,8 +877,10 @@ dn: \
 // Other accesses: a literal reads in[in_next-3 .. in_next] (positions already
 // passed); a skip of count bytes (only if in_next + count + 5 <= len(in))
 // reads the 4 bytes at in_next+1+i, i < count, all before in_next+count+4 <
-// len(in), and writes hash3Tab/hash4Tab/nextTab at masked indexes (a slide
-// rebases bytes [0, 262144) of pg); sequences[seq] and [seq+1] (seq+1 <=
+// len(in), and writes hash3Tab/hash4Tab at masked indexes (< 2^HC3ORD /
+// 2^HC4ORD) and nextTab at cur_pos <= 0x7FFF (not masked: cur_pos = in_next -
+// in_cur_base <= 32768 per the entry invariant, and a slide resets it to 0
+// before a store at 0x8000; a slide rebases bytes [0, 262144) of pg); sequences[seq] and [seq+1] (seq+1 <=
 // 50000, the last index of the 50001-entry array: the loop stops once seq
 // reaches 50000; one position adds at most one match); freqs.litlen[0..255],
 // litlen[257+length_slot <= 285], offset[offset_slot <= 29];
@@ -1074,7 +999,7 @@ lnot2:
 	CMPL R10, $3
 	JBE  lend
 	LEAL -3(R10), R12
-	LSKIP(lsk1, lsl1, lns1, ldn1)
+	LSKIP(lsk1, lrs1, lp11, lsl1, lns1, ldn1)
 	JMP  lend
 
 lnolazy2:
@@ -1082,14 +1007,14 @@ lnolazy2:
 	MOVQ curoff-104(SP), AX
 	LMATCH
 	LEAL -2(R10), R12
-	LSKIP(lsk2, lsl2, lns2, ldn2)
+	LSKIP(lsk2, lrs2, lp12, lsl2, lns2, ldn2)
 	JMP  lend
 
 lnice:
 	MOVQ curoff-104(SP), AX
 	LMATCH
 	LEAL -1(R10), R12
-	LSKIP(lsk3, lsl3, lns3, ldn3)
+	LSKIP(lsk3, lrs3, lp13, lsl3, lns3, ldn3)
 	JMP  lend
 
 llit:

@@ -27,6 +27,7 @@ type greedyAsmEnv struct {
 	maxIn             int
 	refC, asmC        []*Compressor // index level-2
 	refDst, asmDst    []byte
+	start             *greedyState // the state both runs start from
 }
 
 func newGreedyAsmEnv(t testing.TB, maxIn int) *greedyAsmEnv {
@@ -39,6 +40,7 @@ func newGreedyAsmEnv(t testing.TB, maxIn int) *greedyAsmEnv {
 		inAfter:  guardmem.After(t, maxIn),
 		inBefore: guardmem.Before(t, maxIn),
 		maxIn:    maxIn,
+		start:    new(greedyState),
 	}
 	for level := 2; level <= 9; level++ {
 		e.refC = append(e.refC, mustCompressor(t, level))
@@ -50,6 +52,14 @@ func newGreedyAsmEnv(t testing.TB, maxIn int) *greedyAsmEnv {
 	e.refDst = make([]byte, e.refC[0].CompressChunkBound(maxIn))
 	e.asmDst = make([]byte, len(e.refDst))
 	return e
+}
+
+// poisonNextTab fills next_tab with a deterministic pattern unlike the
+// positions a run stores.
+func poisonNextTab(mf *hcMatchfinder) {
+	for i := range mf.nextTab {
+		mf.nextTab[i] = mfPos(i*7 + 3)
+	}
 }
 
 // checkGreedyAsm compresses history+data (history <= 32 KiB) at level 2..9
@@ -64,6 +74,11 @@ func checkGreedyAsm(t testing.TB, e *greedyAsmEnv, level int, history, data []by
 	h := len(history)
 	refC, asmC := e.refC[level-2], e.asmC[level-2]
 	ref := append(bytes.Clone(history), data...)
+	// Both runs start from the same state, a reused compressor's with
+	// next_tab (which init does not reset) poisoned, so that a next_tab store
+	// one run misses shows up in the table compare.
+	poisonNextTab(&refC.pg.hcMf)
+	*e.start = *refC.pg
 	var want int
 	withDeflateAsm(false, func() { want = refC.CompressChunk(e.refDst, ref[:h], ref[h:], final) })
 	heapPg := asmC.pg
@@ -75,9 +90,7 @@ func checkGreedyAsm(t testing.TB, e *greedyAsmEnv, level int, history, data []by
 		{e.pgBefore, e.inBefore[:n:n]},
 	} {
 		copy(l.in, ref)
-		// The Go run's state as the stale state of a reused compressor (the
-		// entries this run does not write then compare equal).
-		*l.pg = *refC.pg
+		*l.pg = *e.start
 		asmC.pg = l.pg
 		var got int
 		withDeflateAsm(true, func() { got = asmC.CompressChunk(e.asmDst, l.in[:h], l.in[h:], final) })
@@ -249,6 +262,128 @@ func TestGreedyLoopAsmEquiv(t *testing.T) {
 		}
 		if err != nil || soft == 0 {
 			t.Fatalf("level %d stationary: no block ended at the soft maximum length (%v): %v", level, err, bs)
+		}
+	}
+}
+
+// TestHcSkipAsmEquiv: the skips of greedyLoopAsm and lazyLoopAsm (two
+// positions per step, one when one position remains or a slide is near):
+// one match of every length 3..14 (skip counts 1..13 at the greedy and lazy
+// levels) in random bytes, starting at every position from a few before to
+// just after the first window slide (cur_pos 0x7FFE, 0x7FFF and 0x8000 at
+// either position of a step), so the slide falls at every point of the
+// skip; and runs of one byte (both hash4 buckets of a step equal).
+func TestHcSkipAsmEquiv(t *testing.T) {
+	const n = matchfinderWindowSize + 600
+	e := newGreedyAsmEnv(t, n)
+	r := rand.New(rand.NewPCG(93, 1))
+	base := make([]byte, n)
+	for i := range base {
+		base[i] = byte(r.Uint32())
+	}
+	b := make([]byte, n)
+	for l := 3; l <= 14; l++ {
+		for p := matchfinderWindowSize - l - 3; p <= matchfinderWindowSize+2; p++ {
+			copy(b, base)
+			copy(b[p:p+l], b[p-1000:])
+			b[p+l] = b[p-1000+l] + 1
+			for _, level := range []int{2, 3, 4, 5, 6, 8} {
+				checkGreedyAsm(t, e, level, nil, b, true)
+			}
+		}
+	}
+	for l := 4; l <= 20; l++ {
+		copy(b, base)
+		for p := 100; p+l < n; p += 50 + l {
+			for i := range l {
+				b[p+i] = 'z'
+			}
+		}
+		for _, level := range []int{2, 4, 6, 9} {
+			checkGreedyAsm(t, e, level, nil, b[:4000+l*1000], true)
+		}
+	}
+}
+
+// TestGreedyTailAsmEquiv: the last 257 bytes of the input, which
+// greedyLoopAsm and lazyLoopAsm search with max_len = in_end - in_next (adjust_max_and_nice_len):
+// every length 1..600 at levels 3..9 of periodic data (matches running
+// into the end, nice_len lowered to max_len, max_len < 5 at the last
+// positions) and of JSON-like data, also with a history and with the
+// small-input tuning (greedyLoopNAsm); and a match of every length 3..40
+// starting 250..264 bytes before the end of random data.
+func TestGreedyTailAsmEquiv(t *testing.T) {
+	const maxIn = 4000
+	e := newGreedyAsmEnv(t, maxIn)
+	r := rand.New(rand.NewPCG(94, 2))
+	small := []*Compressor{mustCompressor(t, 2), mustCompressor(t, 3), mustCompressor(t, 4)}
+	for _, c := range small {
+		c.SetSmallInputTuning(true)
+	}
+	for n := 1; n <= 600; n++ {
+		per := make([]byte, n)
+		for i := range per {
+			per[i] = "abcdefg"[i%(3+n%5)]
+		}
+		js := jsonLike(uint64(n), n)
+		for _, in := range [][]byte{per, js} {
+			for _, level := range []int{3, 4, 5, 6, 7, 8, 9} {
+				checkGreedyAsm(t, e, level, nil, in, true)
+				checkGreedyAsm(t, e, level, in[:n/3], in[n/3:], n%2 == 0)
+			}
+			c := small[n%3]
+			var ref, got []byte
+			poisonNextTab(&c.pg.hcMf)
+			start := c.pg.hcMf
+			withDeflateAsm(false, func() { ref = compressAt(t, c, in) })
+			mf := c.pg.hcMf
+			c.pg.hcMf = start
+			withDeflateAsm(true, func() { got = compressAt(t, c, in) })
+			if !bytes.Equal(ref, got) || c.pg.hcMf != mf {
+				t.Fatalf("small-input level %d, %d bytes: assembly output or tables differ", c.Level(), n)
+			}
+		}
+	}
+	base := make([]byte, 1500)
+	for i := range base {
+		base[i] = byte(r.Uint32())
+	}
+	for l := 3; l <= 40; l++ {
+		for k := 250; k <= 264; k++ {
+			n := len(base) - 264 + k // the match starts k bytes before the end
+			b := bytes.Clone(base[:n])
+			p := n - k
+			copy(b[p:min(p+l, n)], b[p-700:])
+			if p+l < n {
+				b[p+l] = b[p-700+l] + 1
+			}
+			for _, level := range []int{2, 3, 4} {
+				checkGreedyAsm(t, e, level, nil, b, true)
+			}
+		}
+	}
+}
+
+// TestHcTailSlideAsmEquiv: the window slide inside the last 257 bytes (the
+// tail with max_len = in_end - in_next): inputs of 32768+k bytes, k from -3
+// to 259, at levels 2..9, of periodic, low-entropy (4 symbols) and JSON-like
+// data.
+func TestHcTailSlideAsmEquiv(t *testing.T) {
+	const maxIn = matchfinderWindowSize + 300
+	e := newGreedyAsmEnv(t, maxIn)
+	r := rand.New(rand.NewPCG(95, 4))
+	for _, k := range []int{-3, -1, 0, 1, 2, 4, 5, 6, 30, 100, 256, 257, 258, 259} {
+		n := matchfinderWindowSize + k
+		per := make([]byte, n)
+		low := make([]byte, n)
+		for i := range per {
+			per[i] = "abcab"[i%5] + byte(i/1000)
+			low[i] = byte(r.IntN(4))
+		}
+		for _, in := range [][]byte{per, low, jsonLike(uint64(k+10), n)} {
+			for level := 2; level <= 9; level++ {
+				checkGreedyAsm(t, e, level, nil, in, true)
+			}
 		}
 	}
 }

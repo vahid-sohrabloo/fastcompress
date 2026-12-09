@@ -49,7 +49,8 @@ func (e *levelError) Unwrap() error { return ErrInvalidLevel }
 //     underlying writer) only when a chunk fills up.
 //   - When at most 1 MiB is written in total and Flush is never called,
 //     the stream is byte-identical to Compress (libdeflate) at the same
-//     level (with SetSkipIncompressible off, the default). Larger or
+//     level (with SetSkipIncompressible and SetSmallInputTuning off, the
+//     defaults). Larger or
 //     flushed streams differ from libdeflate's (libdeflate has no
 //     streaming mode) but always decode with any DEFLATE decoder. Without
 //     Flush the output does not depend on how the data is split into Write
@@ -124,7 +125,8 @@ func NewWriterDict(w io.Writer, level int, dict []byte) (*Writer, error) {
 // Reset discards the Writer's state (buffered data, sticky error, closed
 // state) and makes it equivalent to the result of NewWriter or
 // NewWriterDict with w and the Writer's level and dictionary, keeping its
-// buffers and Compressor, and the SetSkipIncompressible setting.
+// buffers and Compressor, and the SetSkipIncompressible and
+// SetSmallInputTuning settings.
 func (z *Writer) Reset(w io.Writer) {
 	z.w = w
 	z.err = nil
@@ -150,6 +152,17 @@ func (z *Writer) SetSkipIncompressible(on bool) { z.c.SetSkipIncompressible(on) 
 // SkipIncompressible reports whether the incompressible-data shortcut is
 // on (SetSkipIncompressible).
 func (z *Writer) SkipIncompressible() bool { return z.c.SkipIncompressible() }
+
+// SetSmallInputTuning turns the small-input tuning of the Writer's
+// compressor on or off (off by default; see Compressor.SetSmallInputTuning).
+// It applies to chunks of at most 16 KiB (history included) compressed
+// after the call, so in practice to streams of at most 16 KiB, and is kept
+// across Reset.
+func (z *Writer) SetSmallInputTuning(on bool) { z.c.SetSmallInputTuning(on) }
+
+// SmallInputTuning reports whether the small-input tuning is on
+// (SetSmallInputTuning).
+func (z *Writer) SmallInputTuning() bool { return z.c.SmallInputTuning() }
 
 // grow makes buf hold at least need bytes (at most windowSize+chunkSize),
 // doubling it so the copies stay amortised.

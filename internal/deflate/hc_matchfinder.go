@@ -75,6 +75,14 @@ func (mf *hcMatchfinder) init() {
 	matchfinderInit(mf.hash4Tab[:])
 }
 
+// initOrder empties the buckets a call with the hash orders b3 / b4 (<=
+// HC_MATCHFINDER_HASH3_ORDER / HASH4_ORDER) uses: the first 1 << b3 /
+// 1 << b4 (not in C, see small_input.go; init for the full orders).
+func (mf *hcMatchfinder) initOrder(b3, b4 uint) {
+	matchfinderInit(mf.hash3Tab[:1<<b3])
+	matchfinderInit(mf.hash4Tab[:1<<b4])
+}
+
 // slideWindow rebases every position (the hash tables and next_tab) by
 // MATCHFINDER_WINDOW_SIZE. port of hc_matchfinder_slide_window
 func (mf *hcMatchfinder) slideWindow() {
@@ -90,12 +98,12 @@ func (mf *hcMatchfinder) slideWindow() {
 // being slid once for one window and its hash tables emptied for more (two
 // slides leave every entry out of range anyway; next_tab is only reached
 // through nodes inserted later, as after init).
-func (mf *hcMatchfinder) skipTo(inBase, inNext int) int {
+func (mf *hcMatchfinder) skipTo(inBase, inNext int, b3, b4 uint) int {
 	k := (inNext - inBase) / matchfinderWindowSize
 	if k == 1 {
 		mf.slideWindow()
 	} else if k > 1 {
-		mf.init()
+		mf.initOrder(b3, b4)
 	}
 	return inBase + k*matchfinderWindowSize
 }
@@ -105,14 +113,14 @@ func (mf *hcMatchfinder) skipTo(inBase, inNext int) int {
 // window of positions is inserted as skipBytes inserts a match's (so that
 // later matches can reach into it as in C), the earlier ones never are. It
 // returns the window base and leaves the hashes of the bytes at end in
-// nextHashes. end + 5 <= len(in).
-func (mf *hcMatchfinder) skipRun(in []byte, inBase, start, end int, nextHashes *[2]uint32) int {
+// nextHashes. end + 5 <= len(in). b3 / b4 are the call's hash orders.
+func (mf *hcMatchfinder) skipRun(in []byte, inBase, start, end int, nextHashes *[2]uint32, b3, b4 uint) int {
 	p := max(start, end-matchfinderWindowSize)
-	inBase = mf.skipTo(inBase, p)
+	inBase = mf.skipTo(inBase, p, b3, b4)
 	seq := loadLE32(in, p)
-	nextHashes[0] = lzHash(seq&0xFFFFFF, hcMatchfinderHash3Order)
-	nextHashes[1] = lzHash(seq, hcMatchfinderHash4Order)
-	mf.skipBytes(in, &inBase, p, len(in), uint32(end-p), nextHashes)
+	nextHashes[0] = lzHash(seq&0xFFFFFF, b3)
+	nextHashes[1] = lzHash(seq, b4)
+	mf.skipBytesOrder(in, &inBase, p, len(in), uint32(end-p), nextHashes, b3, b4)
 	return inBase
 }
 
@@ -291,6 +299,13 @@ func (mf *hcMatchfinder) longestMatch(in []byte, inBase *int, inNext int, bestLe
 // port of hc_matchfinder_skip_bytes
 func (mf *hcMatchfinder) skipBytes(in []byte, inBase *int, inNext, inEnd int, count uint32,
 	nextHashes *[2]uint32) {
+	mf.skipBytesOrder(in, inBase, inNext, inEnd, count, nextHashes, hcMatchfinderHash3Order, hcMatchfinderHash4Order)
+}
+
+// skipBytesOrder is skipBytes with the hash orders b3 / b4 (not in C, see
+// small_input.go).
+func (mf *hcMatchfinder) skipBytesOrder(in []byte, inBase *int, inNext, inEnd int, count uint32,
+	nextHashes *[2]uint32, b3, b4 uint) {
 	if int(count)+5 > inEnd-inNext {
 		// Invariant: this early return can leave the next position more
 		// than a full window past *inBase without a slide (cur_pos >
@@ -319,8 +334,8 @@ func (mf *hcMatchfinder) skipBytes(in []byte, inBase *int, inNext, inEnd int, co
 
 		nextHashseq := binary.LittleEndian.Uint32(next)
 		next = next[1:]
-		hash3 = lzHash(nextHashseq&0xFFFFFF, hcMatchfinderHash3Order)
-		hash4 = lzHash(nextHashseq, hcMatchfinderHash4Order)
+		hash3 = lzHash(nextHashseq&0xFFFFFF, b3)
+		hash4 = lzHash(nextHashseq, b4)
 		curPos++
 	}
 	nextHashes[0] = hash3

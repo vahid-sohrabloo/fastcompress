@@ -134,3 +134,10 @@ const (
 //
 //go:noescape
 func lazyLoopAsm(pg *greedyState, freqs *deflateFreqs, stats *blockSplitStats, in []byte, st *lazyLoopState)
+
+// hasGreedyLoopAsm is false: no assembly greedy loop in this build.
+func hasGreedyLoopAsm(_, _ uint) bool { return false }
+
+// runGreedyLoopAsm is never called (hasGreedyLoopAsm is false).
+func runGreedyLoopAsm(uint, *greedyState, *deflateFreqs, *blockSplitStats, []byte, *greedyLoopState) {
+}

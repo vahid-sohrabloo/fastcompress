@@ -187,37 +187,54 @@ func sortSymbols(numSyms uint32, freqs []uint32, lens []uint8, symout []uint32) 
 	var counters [deflateMaxNumSyms]uint32
 	numCounters := numSyms
 
-	// Count the frequencies.
+	// Not C's loops, the same result: C counts every symbol (the zero
+	// frequencies into counters[0]) and then walks all of them again to
+	// place the nonzero ones. Small blocks use few of the 288 litlen
+	// symbols, and the increments of counters[0] form a store-to-load
+	// chain while the placement branch mispredicts; so the used symbols
+	// are first collected without branches (and the lengths of all
+	// symbols cleared: genCodewords sets those of the used ones, as does
+	// deflateMakeHuffmanCode's special case), and only they are counted
+	// and placed.
+	var used [deflateMaxNumSyms]uint16
+	numUsedSyms := uint32(0)
 	for sym := uint32(0); sym < numSyms; sym++ {
-		counters[min(freqs[sym], numCounters-1)]++
+		used[numUsedSyms] = uint16(sym)
+		numUsedSyms += b2u(freqs[sym] != 0)
+		lens[sym] = 0
+	}
+	counters[0] = numSyms - numUsedSyms
+	maxCounter := uint32(0)
+	for _, sym := range used[:numUsedSyms] {
+		ci := min(freqs[sym], numCounters-1)
+		counters[ci]++
+		maxCounter = max(maxCounter, ci)
 	}
 
 	// Make the counters cumulative, ignoring the zero-th, which counted
-	// symbols with zero frequency. As a side effect, this calculates the
-	// number of symbols with nonzero frequency.
-	numUsedSyms := uint32(0)
-	for i := uint32(1); i < numCounters; i++ {
+	// symbols with zero frequency. (Only up to the last nonzero one: the
+	// placement reads no other, and if that is not the last counter the
+	// heap sort below has nothing to sort.)
+	sum := uint32(0)
+	for i := uint32(1); i <= maxCounter; i++ {
 		count := counters[i]
-		counters[i] = numUsedSyms
-		numUsedSyms += count
+		counters[i] = sum
+		sum += count
 	}
 
-	// Sort nonzero-frequency symbols using the counters. At the same time,
-	// set the codeword lengths of zero-frequency symbols to 0.
-	for sym := uint32(0); sym < numSyms; sym++ {
+	// Sort the nonzero-frequency symbols using the counters.
+	for _, sym := range used[:numUsedSyms] {
 		freq := freqs[sym]
-		if freq != 0 {
-			ci := min(freq, numCounters-1)
-			symout[counters[ci]] = sym | freq<<numSymbolBits
-			counters[ci]++
-		} else {
-			lens[sym] = 0
-		}
+		ci := min(freq, numCounters-1)
+		symout[counters[ci]] = uint32(sym) | freq<<numSymbolBits
+		counters[ci]++
 	}
 
 	// Sort the symbols counted in the last counter.
-	heapSort(symout[counters[numCounters-2]:],
-		counters[numCounters-1]-counters[numCounters-2])
+	if maxCounter == numCounters-1 {
+		heapSort(symout[counters[numCounters-2]:],
+			counters[numCounters-1]-counters[numCounters-2])
+	}
 
 	return numUsedSyms
 }

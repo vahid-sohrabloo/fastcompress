@@ -34,7 +34,7 @@ func (e *levelError) Unwrap() error { return ErrInvalidLevel }
 // 1 below 6, 2 below 8, else 3; 0 for HuffmanOnly), which differs from the
 // standard library's at level 7 (it writes 3). A stream without a
 // dictionary whose total input is at most 1 MiB, without Flush (and with
-// SetSkipIncompressible off, the default), is byte-identical to Compress
+// SetSkipIncompressible and SetSmallInputTuning off, the defaults), is byte-identical to Compress
 // (libdeflate's libdeflate_zlib_compress) at the same level. Close writes
 // the Adler-32 trailer; it does not close the underlying writer.
 type Writer struct {
@@ -87,7 +87,8 @@ func NewWriterLevelDict(w io.Writer, level int, dict []byte) (*Writer, error) {
 
 // Reset discards the Writer's state and makes it equivalent to
 // NewWriterLevelDict with w and the Writer's level and dictionary, keeping
-// its buffers and compressor, and the SetSkipIncompressible setting.
+// its buffers and compressor, and the SetSkipIncompressible and
+// SetSmallInputTuning settings.
 func (z *Writer) Reset(w io.Writer) {
 	z.w = w
 	z.fw.Reset(w)
@@ -104,6 +105,17 @@ func (z *Writer) SetSkipIncompressible(on bool) { z.fw.SetSkipIncompressible(on)
 // SkipIncompressible reports whether the incompressible-data shortcut is
 // on (SetSkipIncompressible).
 func (z *Writer) SkipIncompressible() bool { return z.fw.SkipIncompressible() }
+
+// SetSmallInputTuning turns the small-input tuning of the Writer's
+// compressor on or off (off by default; see Compressor.SetSmallInputTuning).
+// It applies to chunks of at most 16 KiB (history included) compressed
+// after the call, so in practice to streams of at most 16 KiB, and is kept
+// across Reset.
+func (z *Writer) SetSmallInputTuning(on bool) { z.fw.SetSmallInputTuning(on) }
+
+// SmallInputTuning reports whether the small-input tuning is on
+// (SetSmallInputTuning).
+func (z *Writer) SmallInputTuning() bool { return z.fw.SmallInputTuning() }
 
 // flevel is libdeflate's compression level hint (libdeflate_zlib_compress),
 // and 0 for HuffmanOnly (as the standard library writes).

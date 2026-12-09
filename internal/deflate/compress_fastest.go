@@ -32,6 +32,12 @@ type fastestState struct {
 	// (set by Compressor.clearMatchfinder), so that the next run can skip
 	// ht_matchfinder_init.
 	mfClean bool
+
+	// Not in C: the hash order of the last run (lower with
+	// SetSmallInputTuning), and whether the table was all
+	// MATCHFINDER_INITVAL when it started; for Compressor.clearMatchfinder.
+	runOrd   uint
+	runClean bool
 }
 
 // fastestLoopState is the state fastestLoopAsm reads and updates (the
@@ -85,19 +91,35 @@ func deflateCompressFastest(c *Compressor, in []byte, os *outputBitstream) {
 	nextHash := uint32(0)
 	pf := c.pf
 	mf := &pf.htMf
+	// not in C (SetSmallInputTuning, small_input.go): the hash order, lower
+	// for a small input; with the full order the output is C's.
+	ord := c.htHashOrder(inEnd)
+	// Whether there is an assembly loop for ord in this build.
+	asmLoop := hasFastestLoopAsm(ord)
 
-	if !pf.mfClean { // not in C: clean means the table is as init leaves it
-		mf.init()
+	// not in C (matchfinder_clear.go): clean means the table is as init
+	// leaves it, and then needs no init for any order. A partial initOrder
+	// leaves the entries past 1 << ord as they were, so the run does not
+	// start from a fully clean table.
+	startClean := pf.mfClean
+	if !startClean {
+		if ord == htMatchfinderHashOrder {
+			mf.init()
+			startClean = true
+		} else {
+			mf.initOrder(ord)
+		}
 	}
 	pf.mfClean = false
+	pf.runOrd, pf.runClean = ord, startClean
 	// deviation from C: CompressChunk's history in[:c.histLen] is run
 	// through the matchfinder (not output), so matches may reach into it.
 	// (Through a copy of the base: taking inCurBase's address would keep it
 	// in memory for the whole function.)
 	if c.histLen > 0 && inEnd-c.histLen >= htMatchfinderRequiredNbytes {
-		nextHash = lzHash(loadLE32(in, 0), htMatchfinderHashOrder)
+		nextHash = lzHash(loadLE32(in, 0), ord)
 		histBase := inCurBase
-		mf.skipBytes(in, &histBase, 0, inEnd, uint32(c.histLen), &nextHash)
+		mf.skipBytesOrder(in, &histBase, 0, inEnd, uint32(c.histLen), &nextHash, ord)
 		inCurBase = histBase
 	}
 	inNext = c.histLen
@@ -117,7 +139,7 @@ func deflateCompressFastest(c *Compressor, in []byte, os *outputBitstream) {
 					break
 				}
 				nh := nextHash // (a copy: nextHash's address is not taken)
-				inCurBase = mf.skipRun(in, inCurBase, inNext, end, &nh)
+				inCurBase = mf.skipRun(in, inCurBase, inNext, end, &nh, ord)
 				inNext, nextHash = end, nh
 				continue
 			}
@@ -131,7 +153,7 @@ func deflateCompressFastest(c *Compressor, in []byte, os *outputBitstream) {
 		for {
 			remaining := inEnd - inNext
 
-			if useFastestLoopAsm && remaining >= deflateMaxMatchLen {
+			if asmLoop && remaining >= deflateMaxMatchLen {
 				// The loop below in assembly, while at least
 				// DEFLATE_MAX_MATCH_LEN bytes remain (so maxLen and
 				// niceLen are unchanged); it returns at the end of the
@@ -139,7 +161,7 @@ func deflateCompressFastest(c *Compressor, in []byte, os *outputBitstream) {
 				// continues from there.
 				st := fastestLoopState{inNext: inNext, inCurBase: inCurBase, inMaxBlockEnd: inMaxBlockEnd,
 					seq: seq, nextHash: nextHash, niceLen: niceLen}
-				fastestLoopAsm(pf, &c.freqs, in, &st)
+				runFastestLoopAsm(ord, pf, &c.freqs, in, &st)
 				inNext, inCurBase, seq, nextHash = st.inNext, st.inCurBase, st.seq, st.nextHash
 				if inNext >= inMaxBlockEnd || seq >= fastSeqStoreLength {
 					break
@@ -171,7 +193,7 @@ func deflateCompressFastest(c *Compressor, in []byte, os *outputBitstream) {
 			}
 			cutoff := mfPos(curPos - matchfinderWindowSize)
 			hash := nextHash
-			nextHash = lzHash(loadLE32(in, inNext+1), htMatchfinderHashOrder)
+			nextHash = lzHash(loadLE32(in, inNext+1), ord)
 			seq4 := loadLE32(in, inNext)
 			b := mf.bucket(hash)
 			curNode := b[0]
@@ -248,7 +270,7 @@ func deflateCompressFastest(c *Compressor, in []byte, os *outputBitstream) {
 						b := mf.bucket(h)
 						b[1] = b[0]
 						b[0] = mfPos(pos)
-						h = lzHash(binary.LittleEndian.Uint32(next), htMatchfinderHashOrder)
+						h = lzHash(binary.LittleEndian.Uint32(next), ord)
 						next = next[1:]
 						pos++
 					}

@@ -23,12 +23,25 @@
 // so the whole matchfinder is then in the state init would give it, and
 // the next run's output is unchanged.
 //
+// With SetSmallInputTuning (small_input.go), a run of levels 1..4 on a
+// small input hashes with lower orders (its buckets are the first 1 << order
+// of each table), so the reset hashes with the orders the run used (runOrd;
+// runB3, runB4), recorded by the impl. Such a run, when the tables are not
+// clean, empties only the buckets it uses (initOrder), leaving the entries past them as an earlier run with
+// larger orders left them; the reset is then not enough to make the tables
+// all MATCHFINDER_INITVAL. So it is done only after a run that started from
+// tables all MATCHFINDER_INITVAL (runClean): one that found mfClean set
+// (and then skips initOrder too) or ran the full init. A run that started
+// from a partial initOrder leaves mfClean unset, and the next run empties
+// the tables (init or initOrder) itself.
+//
 // The reset reads the input again, so it relies on the input not changing
 // during the call (Compress's dst must not overlap src). It runs at the end
-// of the run (the input may change once Compress returns), and marks the state clean (mfClean); the impls skip init only
-// when it is set and clear it on entry, so a run that panics, slid the
-// window, or was too long to be worth a sparse reset leaves it unset and the
-// next run does the full init.
+// of the run (the input may change once Compress returns), and marks the
+// state clean (mfClean); the impls skip init only when it is set and clear
+// it on entry, so a run that panics, slid the window, did not start clean
+// or was too long to be worth a sparse reset leaves it unset and the next
+// run does the full init (or initOrder).
 
 package deflate
 
@@ -62,13 +75,13 @@ func (c *Compressor) clearMatchfinder(in []byte) {
 	}
 	switch {
 	case c.pf != nil:
-		if len(in) <= htSparseClearMax {
-			c.pf.htMf.clearBuckets(in)
+		if c.pf.runClean && len(in) <= htSparseClearMax {
+			c.pf.htMf.clearBuckets(in, c.pf.runOrd)
 			c.pf.mfClean = true
 		}
 	case c.pg != nil:
-		if len(in) <= hcSparseClearMax {
-			c.pg.hcMf.clearBuckets(in)
+		if c.pg.runClean && len(in) <= hcSparseClearMax {
+			c.pg.hcMf.clearBuckets(in, c.pg.runB3, c.pg.runB4)
 			c.pg.mfClean = true
 		}
 	case c.pnState != nil:
@@ -79,12 +92,12 @@ func (c *Compressor) clearMatchfinder(in []byte) {
 	}
 }
 
-// clearBuckets sets bucket 0 and the bucket of the 4 bytes at every
-// position p of in (p + 4 <= len(in)) to MATCHFINDER_INITVAL. Four
-// positions are hashed from each 8-byte load.
-func (mf *htMatchfinder) clearBuckets(in []byte) {
+// clearBuckets sets bucket 0 and the bucket (hash order ord) of the 4
+// bytes at every position p of in (p + 4 <= len(in)) to
+// MATCHFINDER_INITVAL. Four positions are hashed from each 8-byte load.
+func (mf *htMatchfinder) clearBuckets(in []byte, ord uint) {
 	clr := func(seq uint32) {
-		b := mf.bucket(lzHash(seq, htMatchfinderHashOrder))
+		b := mf.bucket(lzHash(seq, ord))
 		b[0], b[1] = matchfinderInitval, matchfinderInitval
 	}
 	mf.hashTab[0], mf.hashTab[1] = matchfinderInitval, matchfinderInitval
@@ -101,12 +114,12 @@ func (mf *htMatchfinder) clearBuckets(in []byte) {
 }
 
 // clearBuckets sets hash3 and hash4 bucket 0 and the hash3 and hash4
-// buckets of the bytes at every position p of in (p + 4 <= len(in)) to
-// MATCHFINDER_INITVAL.
-func (mf *hcMatchfinder) clearBuckets(in []byte) {
+// buckets (hash orders b3, b4) of the bytes at every position p of in
+// (p + 4 <= len(in)) to MATCHFINDER_INITVAL.
+func (mf *hcMatchfinder) clearBuckets(in []byte, b3, b4 uint) {
 	clr := func(seq uint32) {
-		mf.hash3Tab[lzHash(seq&0xFFFFFF, hcMatchfinderHash3Order)&hcHash3Mask] = matchfinderInitval
-		mf.hash4Tab[lzHash(seq, hcMatchfinderHash4Order)&hcHash4Mask] = matchfinderInitval
+		mf.hash3Tab[lzHash(seq&0xFFFFFF, b3)&hcHash3Mask] = matchfinderInitval
+		mf.hash4Tab[lzHash(seq, b4)&hcHash4Mask] = matchfinderInitval
 	}
 	mf.hash3Tab[0], mf.hash4Tab[0] = matchfinderInitval, matchfinderInitval
 	for ; len(in) >= 8; in = in[4:] {
