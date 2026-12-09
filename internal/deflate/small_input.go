@@ -1,13 +1,15 @@
 // Not a port: the opt-in small-input tuning (SetSmallInputTuning), for
 // workloads of many small payloads (a few KiB of JSON per call). With it on,
-// levels 1..4 compress an input of at most smallInputMax bytes differently
-// from libdeflate:
+// levels 1..4 compress an input of at most smallInputMax (64 KiB) bytes
+// differently from libdeflate:
 //
 //   - Smaller hash tables. libdeflate sizes its matchfinder hash tables for
 //     any input (level 1: 1 << 15 buckets, 128 KiB; levels 2..4: 1 << 15 +
 //     1 << 16 heads, 192 KiB) and every call empties them all, which on a
 //     few KiB costs as much as a large part of the search. Here the orders
-//     scale with the input (htHashOrder, hcHashOrders), so only the first
+//     scale with the input (htHashOrder, hcHashOrders; the level 1 order
+//     is libdeflate's from 8 KiB on, the hash4 order of levels 2..4 at most
+//     smallMaxHC4Order), so only the first
 //     1 << order entries of each table are used and emptied. The tables
 //     keep their size and layout: an entry past the used ones may hold
 //     anything, as it is never read. The hash is the same lz_hash with
@@ -20,12 +22,20 @@
 //     and, up to 2 KiB and from 4 KiB on, only the first smallInsertLimits
 //     positions of a match are inserted into the hash chains (inserting
 //     every position of the long matches of such data was most of the time
-//     at 8-16 KiB).
+//     at 8-64 KiB).
 //
 // The output is valid DEFLATE like any other, within a few tenths of a
 // percent of libdeflate's size at the same level (smaller at level 3 on the
-// JSON corpus of the benchmarks). Larger inputs, levels 0 and 5..12 and
-// HuffmanOnly are unaffected.
+// JSON corpus of the benchmarks up to 16 KiB, the same at 16-64 KiB).
+// Larger inputs, levels 0 and 5..12 and HuffmanOnly are unaffected.
+//
+// Above 32 KiB (history included) the window slides during the run, as
+// in libdeflate: the tables keep their size and layout, so a slide rebases
+// them whole as usual (the entries past the used buckets too, which are
+// never read). Positions of a match left out by the insert limit are not
+// inserted, so the slide such a position would have done (at cur_pos
+// MATCHFINDER_WINDOW_SIZE) is done after the match instead; nothing is
+// written to the tables in between, so they end the same.
 //
 // With the sparse reset of matchfinder_clear.go: a run with the lower
 // orders that finds the tables clean (mfClean) skips initOrder too, and its
@@ -43,10 +53,15 @@ import (
 
 const (
 	// The largest input (CompressChunk: history included) that gets the
-	// smaller orders.
-	smallInputMax = 16 << 10
+	// tuning.
+	smallInputMax = 64 << 10
 	// The smallest order used (hash4; hash3 is one less).
 	smallMinOrder = 11
+	// The largest hash4 order of levels 2..4, also for 32-64 KiB (with
+	// libdeflate's 16 they would run greedyLoopAsm, which inserts every
+	// position and gathers the split statistics: on 32-64 KiB JSON 2.2x
+	// slower than 15 with the insert limit, for 0.3-0.8% less output).
+	smallMaxHC4Order = 15
 )
 
 // The order offsets, from the bit length of len(in)-1 (12 for 2049..4096
@@ -60,7 +75,7 @@ var (
 
 // SetSmallInputTuning turns the small-input tuning on or off (it is off in
 // a new Compressor). With it on, levels 1..4 compress inputs of at most
-// 16 KiB (smallInputMax) faster, as described above; the output then
+// 64 KiB (smallInputMax) faster, as described above; the output then
 // differs from libdeflate's. Other levels and larger inputs are unaffected.
 func (c *Compressor) SetSmallInputTuning(on bool) { c.smallInput = on }
 
@@ -93,19 +108,20 @@ func (c *Compressor) greedyParams(n int) (depth, nice uint32) {
 // match (after its first) inserted into the matchfinder for small inputs
 // (0: all of them, as libdeflate). Long matches are common in such data
 // and inserting every position they cover was most of the time of levels
-// 2..4 on 8-16 KiB inputs. Up to 2 KiB (order 11) a limit of 32 was 2-3%
+// 2..4 on 8-64 KiB inputs. Up to 2 KiB (order 11) a limit of 32 was 2-3%
 // faster at 0.1-0.3% more output on the JSON corpus; at 2-4 KiB any limit
 // that helped cost too much size (64: +0.25%), and inserting the skipped
 // positions into the hash4 chains only, or every second one, cost 0.5-1.4%.
+// At 16-64 KiB (order 15) a limit of 32 was 1.25x faster than none at
+// 0.3-0.6% more output (16: another 4% faster, +0.2%; 64: 5% slower than
+// 32, -0.2%).
 // A variable only for the measurements of the tests; the assembly variants
 // have them written in (MAXINS).
-var smallInsertLimits = [15]uint32{11: 32, 13: 64, 14: 32}
+var smallInsertLimits = [smallMaxHC4Order + 1]uint32{11: 32, 13: 64, 14: 32, 15: 32}
 
 // smallMaxInsert returns how many positions of a match (after its first)
 // are inserted into the matchfinder for an input of n bytes with the hash4
-// order b4: all (MaxUint32) unless the small-input tuning limits it. It is
-// only limited for inputs shorter than a window, so no slide is ever
-// skipped.
+// order b4: all (MaxUint32) unless the small-input tuning limits it.
 func (c *Compressor) smallMaxInsert(n int, b4 uint) uint32 {
 	if !c.smallInput || n > smallInputMax || b4 >= uint(len(smallInsertLimits)) || smallInsertLimits[b4] == 0 {
 		return math.MaxUint32
@@ -132,6 +148,6 @@ func (c *Compressor) hcHashOrders(n int) (b3, b4 uint) {
 	if !c.smallInput || n > smallInputMax {
 		return hcMatchfinderHash3Order, hcMatchfinderHash4Order
 	}
-	b4 = smallOrder(n, smallHC4Bias, hcMatchfinderHash4Order)
+	b4 = smallOrder(n, smallHC4Bias, smallMaxHC4Order)
 	return b4 - 1, b4
 }

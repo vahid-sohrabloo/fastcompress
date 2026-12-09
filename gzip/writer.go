@@ -131,8 +131,8 @@ func (z *Writer) SkipIncompressible() bool { return z.fw.SkipIncompressible() }
 
 // SetSmallInputTuning turns the small-input tuning of the Writer's
 // compressor on or off (off by default; see Compressor.SetSmallInputTuning).
-// It applies to chunks of at most 16 KiB (history included) compressed
-// after the call, so in practice to streams of at most 16 KiB, and is kept
+// It applies to chunks of at most 64 KiB (history included) compressed
+// after the call, so in practice to streams of at most 64 KiB, and is kept
 // across Reset.
 func (z *Writer) SetSmallInputTuning(on bool) { z.fw.SetSmallInputTuning(on) }
 

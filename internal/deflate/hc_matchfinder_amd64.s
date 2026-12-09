@@ -615,10 +615,11 @@ TEXT ·greedyLoopAsm(SB), NOSPLIT, $96-56
 #undef HC3ORD
 #undef HC4ORD
 
-// greedyLoopNAsm (N = 11..14) is greedyLoopAsm with the hash orders N-1 /
-// N, without block split statistics and, for N = 11, 13 and 14, inserting at
-// most MAXINS positions of a match (not in C: SetSmallInputTuning,
-// small_input.go; the limits are smallInsertLimits there).
+// greedyLoopNAsm (N = 11..15) is greedyLoopAsm with the hash orders N-1 /
+// N, without block split statistics and, for N = 11, 13, 14 and 15,
+// inserting at most MAXINS positions of a match (not in C:
+// SetSmallInputTuning, small_input.go; the limits are smallInsertLimits
+// there).
 #define NOBLOCKSPLIT
 #define HC3ORD 10
 #define HC4ORD 11
@@ -649,6 +650,15 @@ TEXT ·greedyLoop13Asm(SB), NOSPLIT, $96-56
 #define HC4ORD 14
 #define MAXINS 32
 TEXT ·greedyLoop14Asm(SB), NOSPLIT, $96-56
+#include "hc_greedy_loop_amd64.h"
+#undef HC3ORD
+#undef HC4ORD
+#undef MAXINS
+
+#define HC3ORD 14
+#define HC4ORD 15
+#define MAXINS 32
+TEXT ·greedyLoop15Asm(SB), NOSPLIT, $96-56
 #include "hc_greedy_loop_amd64.h"
 #undef HC3ORD
 #undef HC4ORD
