@@ -292,8 +292,9 @@ func TestTransportCloseDuringRead(t *testing.T) {
 				full = zstdBytes(t, payload)
 			}
 			pr, pw := io.Pipe()
-			written, blocked := make(chan struct{}), make(chan struct{})
-			body := &signalReader{PipeReader: pr, written: written, blocked: blocked}
+			sent := full[:len(full)-8]
+			blocked := make(chan struct{})
+			body := &signalReader{PipeReader: pr, want: len(sent), blocked: blocked}
 			parent := roundTripFunc(func(r *http.Request) (*http.Response, error) {
 				return &http.Response{StatusCode: 200, Header: http.Header{"Content-Encoding": {enc}},
 					Body: body, Request: r}, nil
@@ -306,10 +307,7 @@ func TestTransportCloseDuringRead(t *testing.T) {
 			// Send all but the last 8 bytes (the gzip trailer, or the end of
 			// the zstd frame), so that the decoder has started, every block
 			// can be decoded, and a Read past the data blocks on the pipe.
-			go func() {
-				pw.Write(full[:len(full)-8])
-				close(written)
-			}()
+			go pw.Write(sent)
 			buf := make([]byte, 1<<10)
 			if _, err := io.ReadFull(resp.Body, buf); err != nil {
 				t.Fatal(err)
@@ -319,7 +317,11 @@ func TestTransportCloseDuringRead(t *testing.T) {
 				_, err := io.Copy(io.Discard, resp.Body)
 				done <- err
 			}()
-			<-blocked         // a body Read is in progress, waiting for input
+			select {
+			case <-blocked: // a body Read is in progress, waiting for input
+			case <-time.After(5 * time.Second):
+				t.Fatal("no Read reached the end of the data sent")
+			}
 			resp.Body.Close() // closes pr: the blocked Read fails
 			select {
 			case err := <-done:
@@ -337,20 +339,48 @@ func TestTransportCloseDuringRead(t *testing.T) {
 }
 
 // signalReader is a pipe's read side that closes blocked at the first
-// Read after everything written has been read, so that Read will wait.
+// Read made after want bytes (everything that will be written) have been
+// read, so that this Read waits for input. Only the body's reader calls
+// Read, one call at a time, so got needs no lock.
 type signalReader struct {
 	*io.PipeReader
-	written, blocked chan struct{}
-	once             sync.Once
+	want, got int
+	blocked   chan struct{}
+	once      sync.Once
 }
 
 func (s *signalReader) Read(p []byte) (int, error) {
-	select {
-	case <-s.written:
+	if s.got >= s.want {
 		s.once.Do(func() { close(s.blocked) })
-	default:
 	}
-	return s.PipeReader.Read(p)
+	n, err := s.PipeReader.Read(p)
+	s.got += n
+	return n, err
+}
+
+// A writable body (101 Switching Protocols) is returned as it is, even
+// with a Content-Encoding the transport asked for.
+func TestTransportWritableBody(t *testing.T) {
+	type rwc struct {
+		io.Reader
+		io.Writer
+		io.Closer
+	}
+	gz := gzipBytes(t, payload)
+	body := rwc{bytes.NewReader(gz), io.Discard, io.NopCloser(nil)}
+	parent := roundTripFunc(func(r *http.Request) (*http.Response, error) {
+		return &http.Response{StatusCode: http.StatusSwitchingProtocols,
+			Header: http.Header{"Content-Encoding": {"gzip"}, "Upgrade": {"websocket"}},
+			Body:   body, Request: r}, nil
+	})
+	req, _ := http.NewRequest("GET", "http://example.com/", nil)
+	resp, err := Transport(parent).RoundTrip(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := resp.Body.(io.Writer); !ok || resp.Uncompressed || resp.Header.Get("Content-Encoding") != "gzip" {
+		t.Error("a writable body was wrapped or its header changed")
+	}
 }
 
 // Many bodies at once share the pools; each gets its own data. Run with

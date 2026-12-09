@@ -57,7 +57,7 @@ func TransportCustomEval(fn func(header http.Header) bool) TransportOption {
 // other response, and every response to a request that set Accept-Encoding
 // itself, is returned as the parent sent it (unless TransportAlwaysDecompress
 // or TransportCustomEval say otherwise), as is a response with more than one
-// Content-Encoding. HEAD requests (nginx sends a wrong Content-Length for
+// Content-Encoding or a writable Body (101 Switching Protocols). HEAD requests (nginx sends a wrong Content-Length for
 // them, golang.org/issue/5522) and Range requests (part of a compressed
 // stream cannot be decoded, golang.org/issue/8923) are sent unchanged.
 //
@@ -120,6 +120,12 @@ func (t *transport) RoundTrip(req *http.Request) (*http.Response, error) {
 		// As when net/http asks for gzip itself, the response refers to
 		// the caller's request.
 		resp.Request = req
+	}
+	if _, ok := resp.Body.(io.Writer); ok {
+		// A writable body (a 101 Switching Protocols connection) carries
+		// another protocol: wrapping it would hide its Write and decode its
+		// traffic. gzhttp leaves it alone too.
+		return resp, nil
 	}
 	// gzhttp's rules: a custom evaluation decides alone; otherwise a
 	// response is looked at only when the transport asked for a coding,
