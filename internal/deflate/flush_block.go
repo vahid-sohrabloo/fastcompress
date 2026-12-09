@@ -177,16 +177,22 @@ func (c *Compressor) flushBlock(os *outputBitstream, block []byte, sequences []d
 		dynamicCost += pc.freqs[sym] * (extra + uint32(pc.lens[sym]))
 	}
 
-	// Account for the cost of encoding literals.
+	// Account for the cost of encoding literals. (C adds each static
+	// cost freq * 8 or freq * 9 on its own; in u32 arithmetic the sum of
+	// the frequencies times 8 or 9 is the same.)
 	sym := 0
+	freqSum := uint32(0)
 	for ; sym < 144; sym++ {
 		dynamicCost += c.freqs.litlen[sym] * uint32(c.codes.lens[sym])
-		staticCost += c.freqs.litlen[sym] * 8
+		freqSum += c.freqs.litlen[sym]
 	}
+	staticCost += freqSum * 8
+	freqSum = 0
 	for ; sym < 256; sym++ {
 		dynamicCost += c.freqs.litlen[sym] * uint32(c.codes.lens[sym])
-		staticCost += c.freqs.litlen[sym] * 9
+		freqSum += c.freqs.litlen[sym]
 	}
+	staticCost += freqSum * 9
 
 	// Account for the cost of encoding the end-of-block symbol.
 	dynamicCost += uint32(c.codes.lens[deflateEndOfBlock])
@@ -331,14 +337,22 @@ func (c *Compressor) writeDynamicHeader(w *outputBitstream, isFinalBlock bool) {
 	w.flushBits()
 
 	// Output the lengths of the codewords in the litlen and offset codes,
-	// encoded by the precode.
-	for i := uint32(0); i < numPrecodeItems; i++ { // num_items >= 1
-		precodeItem := pc.items[i]
+	// encoded by the precode. Not C's two ADD_BITS per item, the same
+	// bits: an item's codeword and its extra bits shifted by len are added
+	// together (cw<<bc | extra<<(bc+len)), with the bit writer state in registers
+	// (bitRegs). The FLUSH_BITS after each item stays: the whole-word
+	// stores also set the bytes past the output, which the C differential
+	// tests compare.
+	r := w.regs()
+	out := w.out
+	for _, precodeItem := range pc.items[:numPrecodeItems] { // num_items >= 1
 		precodeSym := precodeItem & 0x1F
-		w.addBits(pc.codewords[precodeSym], uint(pc.lens[precodeSym]))
-		w.addBits(precodeItem>>5, uint(deflateExtraPrecodeBits[precodeSym]))
-		w.flushBits()
+		ln := pc.lens[precodeSym]
+		r = r.addBits(pc.codewords[precodeSym]|(precodeItem>>5)<<ln,
+			uint(ln)+uint(deflateExtraPrecodeBits[precodeSym]))
+		r = r.flushBits(out)
 	}
+	w.setRegs(r)
 }
 
 // writeSequences outputs the literals and matches of sequences with codes

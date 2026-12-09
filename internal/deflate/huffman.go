@@ -17,7 +17,10 @@
 
 package deflate
 
-import "math/bits"
+import (
+	"encoding/binary"
+	"math/bits"
+)
 
 // Symbol frequency counters for the DEFLATE Huffman codes.
 // C: struct deflate_freqs
@@ -175,14 +178,16 @@ func heapSort(a []uint32, length uint32) {
 // sortSymbols sorts the symbols primarily by frequency and secondarily by
 // symbol value, discarding symbols with zero frequency (their lens are set
 // to 0). symout[i] = sym | freq<<numSymbolBits for the used symbols; the
-// result is their number.
+// result is their number. used[:result] receives the used symbols in
+// increasing order (genCodewords walks them).
 //
 // Preconditions as in C: numSyms <= 1<<numSymbolBits and numSyms >= 2; for
 // numSyms == 2 at least one frequency must be nonzero (C's counter
 // arithmetic then wraps and heap_sort runs off the array; Go panics).
 // Frequencies whose packed value overflows 32 bits wrap exactly as C's u32
 // arithmetic does. port of sort_symbols
-func sortSymbols(numSyms uint32, freqs []uint32, lens []uint8, symout []uint32) uint32 {
+func sortSymbols(numSyms uint32, freqs []uint32, lens []uint8, symout []uint32,
+	used *[deflateMaxNumSyms]uint16) uint32 {
 	// C: GET_NUM_COUNTERS(num_syms) == num_syms counters, memset to 0.
 	var counters [deflateMaxNumSyms]uint32
 	numCounters := numSyms
@@ -192,16 +197,28 @@ func sortSymbols(numSyms uint32, freqs []uint32, lens []uint8, symout []uint32) 
 	// place the nonzero ones. Small blocks use few of the 288 litlen
 	// symbols, and the increments of counters[0] form a store-to-load
 	// chain while the placement branch mispredicts; so the used symbols
-	// are first collected without branches (and the lengths of all
-	// symbols cleared: genCodewords sets those of the used ones, as does
-	// deflateMakeHuffmanCode's special case), and only they are counted
-	// and placed.
-	var used [deflateMaxNumSyms]uint16
+	// are first collected without branches (skipping groups of 8 unused
+	// ones, which small blocks have many of), the lengths of all symbols
+	// cleared (genCodewords sets those of the used ones, as does
+	// deflateMakeHuffmanCode's special case), and only the used symbols
+	// are counted and placed.
+	clear(lens[:numSyms])
+	freqs = freqs[:numSyms]
 	numUsedSyms := uint32(0)
-	for sym := uint32(0); sym < numSyms; sym++ {
+	sym := uint32(0)
+	for ; sym+8 <= numSyms; sym += 8 {
+		f := (*[8]uint32)(freqs[sym:])
+		if f[0]|f[1]|f[2]|f[3]|f[4]|f[5]|f[6]|f[7] == 0 {
+			continue
+		}
+		for j := range uint32(8) {
+			used[numUsedSyms] = uint16(sym + j)
+			numUsedSyms += b2u(f[j] != 0)
+		}
+	}
+	for ; sym < numSyms; sym++ {
 		used[numUsedSyms] = uint16(sym)
 		numUsedSyms += b2u(freqs[sym] != 0)
-		lens[sym] = 0
 	}
 	counters[0] = numSyms - numUsedSyms
 	maxCounter := uint32(0)
@@ -314,6 +331,15 @@ func computeLengthCounts(a []uint32, rootIdx uint32, lenCounts *[deflateMaxCodew
 	// Set the root node's depth to 0.
 	a[rootIdx] &= symbolMask
 
+	// Not C's per-node updates, the same counts: C accounts for each
+	// non-leaf with lenCounts[depth]-- and lenCounts[depth+1] += 2, two
+	// read-modify-writes that chain from node to node (consecutive nodes
+	// mostly share a depth). Here the nodes of a run of equal depths are
+	// counted in a register, and the run's updates are made when the
+	// depth changes, before the length limiting reads lenCounts, and at
+	// the end. (The updates are additions mod 2^32, so their grouping
+	// does not change the result.)
+	runDepth, runCount := uint32(0), uint32(0)
 	for node := int(rootIdx) - 1; node >= 0; node-- {
 		// Calculate the depth of this node.
 		parent := a[node] >> numSymbolBits
@@ -327,6 +353,9 @@ func computeLengthCounts(a []uint32, rootIdx uint32, lenCounts *[deflateMaxCodew
 		// If needed, decrease the length to meet the length-limited
 		// constraint.
 		if depth >= maxCodewordLen {
+			lenCounts[runDepth] -= runCount
+			lenCounts[runDepth+1] += 2 * runCount
+			runCount = 0
 			depth = maxCodewordLen
 			for {
 				depth--
@@ -338,9 +367,15 @@ func computeLengthCounts(a []uint32, rootIdx uint32, lenCounts *[deflateMaxCodew
 
 		// Account for the fact that we have a non-leaf node at the
 		// current depth.
-		lenCounts[depth]--
-		lenCounts[depth+1] += 2
+		if depth != runDepth {
+			lenCounts[runDepth] -= runCount
+			lenCounts[runDepth+1] += 2 * runCount
+			runDepth, runCount = depth, 0
+		}
+		runCount++
 	}
+	lenCounts[runDepth] -= runCount
+	lenCounts[runDepth+1] += 2 * runCount
 }
 
 // reverseCodeword bit-reverses the low ln bits of codeword (DEFLATE sends
@@ -357,9 +392,10 @@ func reverseCodeword(codeword uint32, ln uint8) uint32 {
 // genCodewords assigns the codeword lengths (decreasing lengths to the
 // symbols in a's sort order, i.e. by increasing frequency then symbol) and
 // generates the canonical codewords, bit-reversed, into a[0:numSyms].
-// port of gen_codewords
+// used lists the used symbols (those in a's sort order) in increasing
+// order. port of gen_codewords
 func genCodewords(a []uint32, lens []uint8, lenCounts *[deflateMaxCodewordLen + 1]uint32,
-	maxCodewordLen, numSyms uint32) {
+	maxCodewordLen, numSyms uint32, used []uint16) {
 	var nextCodewords [deflateMaxCodewordLen + 1]uint32
 
 	// Assign codeword lengths to the symbols.
@@ -380,9 +416,16 @@ func genCodewords(a []uint32, lens []uint8, lenCounts *[deflateMaxCodewordLen + 
 		nextCodewords[ln] = (nextCodewords[ln-1] + lenCounts[ln-1]) << 1
 	}
 
-	for sym := uint32(0); sym < numSyms; sym++ {
+	// Not C's loop, the same result: C walks all numSyms symbols, and for
+	// an unused one (length 0) stores reverseCodeword(nextCodewords[0], 0),
+	// which is 0, and increments nextCodewords[0], which nothing else reads
+	// (a store-to-load chain through the run of unused symbols). Here the
+	// codewords are cleared and only the used symbols, in the same
+	// increasing order, get theirs.
+	clear(a[:numSyms])
+	for _, sym := range used {
 		// DEFLATE requires bit-reversed codewords.
-		l := lens[sym]
+		l := lens[sym] & deflateMaxCodewordLen // <= 15: the mask only drops the bounds check
 		a[sym] = reverseCodeword(nextCodewords[l], l)
 		nextCodewords[l]++
 	}
@@ -412,7 +455,8 @@ func deflateMakeHuffmanCode(numSyms, maxCodewordLen uint32, freqs []uint32, lens
 
 	// Sort the symbols primarily by frequency and secondarily by symbol
 	// value; 'a' shares storage with the codewords.
-	numUsedSyms := sortSymbols(numSyms, freqs, lens, a)
+	var used [deflateMaxNumSyms]uint16
+	numUsedSyms := sortSymbols(numSyms, freqs, lens, a, &used)
 
 	// A complete Huffman code must contain at least 2 codewords; see the
 	// long comment in C for why libdeflate always sends 2.
@@ -438,7 +482,7 @@ func deflateMakeHuffmanCode(numSyms, maxCodewordLen uint32, freqs []uint32, lens
 
 	var lenCounts [deflateMaxCodewordLen + 1]uint32
 	computeLengthCounts(a, numUsedSyms-2, &lenCounts, maxCodewordLen)
-	genCodewords(a, lens, &lenCounts, maxCodewordLen, numSyms)
+	genCodewords(a, lens, &lenCounts, maxCodewordLen, numSyms, used[:numUsedSyms])
 }
 
 // resetSymbolFrequencies clears the Huffman symbol frequency counters; it
@@ -506,19 +550,48 @@ func deflateComputePrecodeItems(lens []uint8, numLens uint32, precodeFreqs *[def
 
 	itemptr := uint32(0)
 	runStart := uint32(0)
-	for {
+	for runStart < numLens { // C: do { ... } while (run_start != num_lens), numLens >= 1
 		// Find the next run of codeword lengths.
 
 		// ln = the length being repeated
 		ln := lens[runStart]
 
-		// Extend the run.
-		runEnd := runStart
-		for {
-			runEnd++
-			if runEnd == numLens || ln != lens[runEnd] {
+		// Extend the run. Not C's byte loop, the same end: 8 lengths are
+		// compared at a time while 8 bytes can be loaded (lens may be
+		// longer than numLens; the end is clamped to numLens).
+		runEnd := runStart + 1
+		pattern := uint64(ln) * 0x0101010101010101
+		for runEnd < numLens {
+			if uint64(runEnd)+8 > uint64(len(lens)) {
+				if lens[runEnd] != ln {
+					break
+				}
+				runEnd++
+				continue
+			}
+			if x := binary.LittleEndian.Uint64(lens[runEnd:]) ^ pattern; x != 0 {
+				runEnd += uint32(bits.TrailingZeros64(x)) >> 3
 				break
 			}
+			runEnd += 8
+		}
+		runEnd = min(runEnd, numLens)
+
+		// Not in C, the same items and frequencies: a run too short for
+		// RLE (fewer than 3 zeroes, or 1..3 of a nonzero length, the most
+		// common runs) is output as that many literal lengths, which is
+		// what C's code below does with it. Up to 3 items are stored
+		// without a loop (when 3 fit): the count advances by the run
+		// length, and an item stored past it is overwritten by the next
+		// ones or is past the end, where nothing reads it.
+		runLen := runEnd - runStart
+		if runLen < 3+b2u(ln != 0) && uint64(itemptr)+3 <= uint64(len(precodeItems)) {
+			it := (*[3]uint32)(precodeItems[itemptr:])
+			it[0], it[1], it[2] = uint32(ln), uint32(ln), uint32(ln)
+			itemptr += runLen
+			precodeFreqs[ln] += runLen
+			runStart = runEnd
+			continue
 		}
 
 		if ln == 0 {
@@ -569,9 +642,6 @@ func deflateComputePrecodeItems(lens []uint8, numLens uint32, precodeFreqs *[def
 			precodeItems[itemptr] = uint32(ln)
 			itemptr++
 			runStart++
-		}
-		if runStart == numLens {
-			break
 		}
 	}
 
@@ -639,14 +709,33 @@ func (c *Compressor) precomputeHuffmanHeader() {
 // extra length bits, and the total length. Entries 0..2 are not written.
 // port of deflate_compute_full_len_codewords
 func (c *Compressor) computeFullLenCodewords(codes *deflateCodes) {
-	for ln := uint32(deflateMinMatchLen); ln <= deflateMaxMatchLen; ln++ {
-		slot := uint32(deflateLengthSlot[ln])
+	// Not C's loop over the lengths (each looking up its slot), the same
+	// values: each slot's lengths base..next base-1 share the codeword
+	// and length of the slot's litlen symbol, and the extra bits value is
+	// the length minus base.
+	for slot := range uint32(len(deflateLengthSlotBase)) {
 		litlenSym := deflateFirstLenSym + slot
-		extraBits := ln - deflateLengthSlotBase[slot]
-
-		c.o.length.codewords[ln] = codes.codewords.litlen[litlenSym] |
-			(extraBits << codes.lens[litlenSym])
-		c.o.length.lens[ln] = codes.lens[litlenSym] + deflateExtraLengthBits[slot]
+		codeword := codes.codewords.litlen[litlenSym]
+		cwLen := codes.lens[litlenSym]
+		fullLen := cwLen + deflateExtraLengthBits[slot]
+		base := deflateLengthSlotBase[slot]
+		end := uint32(deflateMaxMatchLen + 1)
+		if slot+1 < uint32(len(deflateLengthSlotBase)) {
+			end = deflateLengthSlotBase[slot+1]
+		}
+		// extra = (ln - base) << cwLen, kept as a running sum (ln - base
+		// < 32 and cwLen <= 14, so it does not overflow; the mask only
+		// spares Go's guard for shift counts >= 32).
+		step := uint32(1) << (cwLen & 31)
+		extra := uint32(0)
+		codewords := c.o.length.codewords[base:end]
+		lens := c.o.length.lens[base:end]
+		lens = lens[:len(codewords)]
+		for k := range codewords {
+			codewords[k] = codeword | extra
+			lens[k] = fullLen
+			extra += step
+		}
 	}
 }
 
