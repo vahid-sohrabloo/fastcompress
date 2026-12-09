@@ -2,7 +2,10 @@ package flate_test
 
 import (
 	"bytes"
+	stdflate "compress/flate"
 	"fmt"
+	"io"
+	"math/rand/v2"
 	"testing"
 
 	"github.com/vahid-sohrabloo/fastcompress/flate"
@@ -71,6 +74,36 @@ func TestWriterReuseMatchesFresh(t *testing.T) {
 					}
 				}
 			})
+		}
+	}
+}
+
+// With SetSmallInputTuning on, streams of 16-64 KiB (where the window slides
+// inside a chunk) written whole or in flushed pieces (chunks with the data
+// before them as history), with and without a dictionary, decode to the
+// input at levels 1..4.
+func TestWriterSmallInputTuningRoundTrip(t *testing.T) {
+	dicts := [][]byte{nil, streamData(94, 5000), streamData(95, 40000)}
+	for _, level := range []int{1, 2, 3, 4} {
+		for di, dict := range dicts {
+			for i, n := range []int{16385, 30000, 32768, 32769, 50000, 65536, 65537} {
+				data := streamData(uint64(i+40), n)
+				for _, flushProb := range []float64{0, 0.5} {
+					var b bytes.Buffer
+					z, err := flate.NewWriterDict(&b, level, dict)
+					if err != nil {
+						t.Fatal(err)
+					}
+					z.SetSmallInputTuning(true)
+					writeAll(t, z, rand.New(rand.NewPCG(uint64(level), uint64(n))), data, 20000, flushProb)
+					r := stdflate.NewReaderDict(bytes.NewReader(b.Bytes()), dict)
+					got, err := io.ReadAll(r)
+					if err != nil || !bytes.Equal(got, data) {
+						t.Fatalf("level %d dict %d, %d bytes, flushes %v: decoded %d bytes, err %v", level, di, n,
+							flushProb, len(got), err)
+					}
+				}
+			}
 		}
 	}
 }

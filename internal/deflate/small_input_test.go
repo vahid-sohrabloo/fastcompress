@@ -3,6 +3,7 @@ package deflate
 import (
 	"bytes"
 	"fmt"
+	"math"
 	"math/rand/v2"
 	"os"
 	"path/filepath"
@@ -62,7 +63,7 @@ func jsonLike(seed uint64, n int) []byte {
 // smallInputMax.
 func smallInputCases() [][]byte {
 	sizes := []int{1, 5, 40, 60, 300, 1000, 1024, 1025, 2048, 2049, 3000, 4096, 4097, 6000, 8192, 8193,
-		12000, 16383, 16384, 16385, 20000, 40000}
+		12000, 16383, 16384, 16385, 20000, 32768, 32769, 40000, 65536, 65537}
 	var cases [][]byte
 	for i, n := range sizes {
 		cases = append(cases, jsonLike(uint64(i), n), structuredInput(uint64(i)+900, n), randData(uint64(i)+50, n),
@@ -91,7 +92,7 @@ func TestSmallInputTuningRoundTrip(t *testing.T) {
 			}
 			r := rand.New(rand.NewPCG(uint64(level+20), 3))
 			for s := range 6 {
-				data := jsonLike(uint64(s), r.IntN(40000))
+				data := jsonLike(uint64(s), r.IntN(70000))
 				if err := checkDecode(t, chunkStream(t, c, r, data), data); err != nil {
 					t.Fatalf("level %d skip %v chunks seed %d: %v", level, skip, s, err)
 				}
@@ -180,9 +181,10 @@ func TestSmallInputTuningSizes(t *testing.T) {
 
 // The small-input assembly variants (fastestLoopNAsm, greedyLoopNAsm) give
 // the same output as the Go loops, at every order they are used for, in
-// Compress and in CompressChunk.
+// Compress and in CompressChunk (above 32 KiB with window slides).
 func TestSmallInputTuningAsmEquiv(t *testing.T) {
-	sizes := []int{300, 1024, 1025, 1500, 2048, 2049, 3000, 4096, 4097, 6000, 8192, 8193, 12000, 16384}
+	sizes := []int{300, 1024, 1025, 1500, 2048, 2049, 3000, 4096, 4097, 6000, 8192, 8193, 12000, 16384,
+		16385, 24000, 32768, 32769, 40000, 65536}
 	for level := 1; level <= 4; level++ {
 		c := mustCompressor(t, level)
 		c.SetSmallInputTuning(true)
@@ -209,6 +211,9 @@ func TestSmallInputTuningAsmEquiv(t *testing.T) {
 					t.Fatalf("level %d size %d input %d: assembly matchfinder tables differ from the Go loop's", level, n, k)
 				}
 				h := min(n/3, 2000)
+				if n > 16384 {
+					h = n / 3 // above 32 KiB the window slides after the history
+				}
 				dst := make([]byte, c.CompressChunkBound(n-h))
 				var a, b int
 				withDeflateAsm(false, func() { a = c.CompressChunk(dst, in[:h], in[h:], true); ref = bytes.Clone(dst[:a]) })
@@ -216,6 +221,114 @@ func TestSmallInputTuningAsmEquiv(t *testing.T) {
 				if !bytes.Equal(ref, dst[:b]) {
 					t.Fatalf("level %d size %d input %d: CompressChunk assembly output differs from the Go loop's", level, n, k)
 				}
+			}
+		}
+	}
+}
+
+// TestSmallInputChunkSlideAsm: CompressChunk with a history and the
+// small-input tuning on (levels 2..4) gives the Go loop's output and
+// tables with the assembly (checkGreedyAsm: the same starting state,
+// next_tab poisoned) when the window slides right after the history is
+// primed: after a 32 KiB history (the first search slides), and after one
+// 100 bytes short of a window followed by a match of 100..258 bytes, whose
+// positions left out by the insert limit cross the slide.
+func TestSmallInputChunkSlideAsm(t *testing.T) {
+	e := newGreedyAsmEnv(t, 64<<10)
+	for i := range 3 {
+		e.refC[i].SetSmallInputTuning(true)
+		e.asmC[i].SetSmallInputTuning(true)
+	}
+	for i, n := range []int{32769, 33000, 65536} {
+		for _, in := range [][]byte{jsonLike(uint64(i), n), structuredInput(uint64(i)+300, n), randData(uint64(i), n)} {
+			for level := 2; level <= 4; level++ {
+				checkGreedyAsm(t, e, level, in[:matchfinderWindowSize], in[matchfinderWindowSize:], true)
+			}
+		}
+	}
+	const h = matchfinderWindowSize - 100
+	b := randData(7, h+2000)
+	for l := 100; l <= 258; l++ {
+		in := bytes.Clone(b)
+		copy(in[h:h+l], in[h-1000:])
+		in[h+l] = in[h-1000+l] + 1
+		for level := 2; level <= 4; level++ {
+			checkGreedyAsm(t, e, level, in[:h], in[h:], true)
+		}
+	}
+}
+
+// TestSmallInputSlideSkip: a match whose positions left out by the insert
+// limit (levels 2..4, hash4 order 15: 32 KiB and more) span the first window
+// slide, of every length near the limit and longer, starting from a few
+// bytes before the slide falls in its inserted positions to just after it
+// falls past its end. The assembly gives the Go loop's output and tables
+// (from the same tables, next_tab poisoned), the output decodes, and the
+// window has slid when the search continues: a repeat of bytes from after
+// the slide, later on, is still found (without the slide its positions
+// would be stored as out of range, and the repeat cost as much as the same
+// bytes at random).
+func TestSmallInputSlideSkip(t *testing.T) {
+	const n = matchfinderWindowSize + 1500
+	r := rand.New(rand.NewPCG(97, 5))
+	base := make([]byte, n)
+	for i := range base {
+		base[i] = byte(r.Uint32())
+	}
+	lens := []int{3, 33, 34, 35, 40, 65, 66, 100, 258}
+	if testing.Short() {
+		lens = []int{3, 34, 66, 258}
+	}
+	cs := []*Compressor{mustCompressor(t, 2), mustCompressor(t, 3), mustCompressor(t, 4)}
+	for _, c := range cs {
+		c.SetSmallInputTuning(true)
+		if b3, b4 := c.hcHashOrders(n); b4 != 15 || c.smallMaxInsert(n, b4) == math.MaxUint32 {
+			t.Fatalf("level %d: hash orders %d / %d, insert limit %d: not the case tested", c.Level(), b3, b4,
+				c.smallMaxInsert(n, b4))
+		}
+	}
+	// The same through CompressChunk, with the history ending 50 bytes
+	// before the match.
+	e := newGreedyAsmEnv(t, n)
+	for i := range 3 {
+		e.refC[i].SetSmallInputTuning(true)
+		e.asmC[i].SetSmallInputTuning(true)
+	}
+	b := make([]byte, n)
+	for _, l := range lens {
+		for p := matchfinderWindowSize - l - 2; p <= matchfinderWindowSize+2; p++ {
+			copy(b, base)
+			copy(b[p:p+l], b[p-1000:])
+			b[p+l] = b[p-1000+l] + 1
+			// The repeat: 300 bytes from 400 back, well after the slide.
+			q := matchfinderWindowSize + 900
+			noRepeat := bytes.Clone(b)
+			copy(b[q:q+300], b[q-400:])
+			for _, c := range cs {
+				var ref, got []byte
+				poisonNextTab(&c.pg.hcMf)
+				start := c.pg.hcMf
+				withDeflateAsm(false, func() { ref = compressAt(t, c, b) })
+				mf := c.pg.hcMf
+				c.pg.hcMf = start
+				withDeflateAsm(true, func() { got = compressAt(t, c, b) })
+				if !bytes.Equal(ref, got) || c.pg.hcMf != mf {
+					t.Fatalf("level %d, match of %d at %d: assembly output or tables differ", c.Level(), l, p)
+				}
+				if err := checkDecode(t, got, b); err != nil {
+					t.Fatalf("level %d, match of %d at %d: %v", c.Level(), l, p, err)
+				}
+				for _, asm := range []bool{false, true} {
+					var without []byte
+					withDeflateAsm(asm, func() { without = compressAt(t, c, noRepeat) })
+					if len(without)-len(got) < 200 {
+						t.Fatalf("level %d (asm %v), match of %d at %d: the repeat after the slide saved %d bytes",
+							c.Level(), asm, l, p, len(without)-len(got))
+					}
+				}
+			}
+			for level := 2; level <= 4; level++ {
+				checkGreedyAsm(t, e, level, b[:p-50], b[p-50:], true)
 			}
 		}
 	}

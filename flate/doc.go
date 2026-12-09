@@ -30,10 +30,11 @@
 //     (see Compressor.SetSkipIncompressible); the output then differs from
 //     libdeflate's around those ranges only.
 //   - Opt-in (SetSmallInputTuning on a Compressor or Writer, off by
-//     default): levels 1..4 compress inputs of at most 16 KiB with hash
-//     tables sized to the input and a search tuned for small inputs, faster
-//     on many small payloads (see Compressor.SetSmallInputTuning); the
-//     output then differs from libdeflate's.
+//     default): levels 2..4 compress inputs of at most 64 KiB (level 1: at
+//     most 8 KiB) with hash tables sized to the input and a search tuned for
+//     small inputs, faster on many small payloads (see
+//     Compressor.SetSmallInputTuning); the output then differs from
+//     libdeflate's.
 //   - Levels are libdeflate's: NoCompression (0, stored blocks), BestSpeed
 //     (1) .. BestCompression (9), DefaultCompression (-1, which is level 6),
 //     and the extensions Level10..Level12 (MaxLevel), libdeflate's slower

@@ -103,7 +103,8 @@ func checkGreedyAsm(t testing.TB, e *greedyAsmEnv, level int, history, data []by
 			t.Fatalf("level %d, layout %d, history %d, %d bytes: matchfinder tables differ", level, i, h, len(data))
 		case l.pg.sequences != refC.pg.sequences:
 			t.Fatalf("level %d, layout %d, history %d, %d bytes: sequences differ", level, i, h, len(data))
-		case asmC.freqs != refC.freqs || asmC.splitStats != refC.splitStats:
+		// (The small-input variants gather no split statistics.)
+		case asmC.freqs != refC.freqs || !refC.smallInput && asmC.splitStats != refC.splitStats:
 			t.Fatalf("level %d, layout %d, history %d, %d bytes: frequencies or split statistics differ", level, i,
 				h, len(data))
 		}

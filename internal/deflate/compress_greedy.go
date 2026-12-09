@@ -479,11 +479,18 @@ func deflateCompressGreedy(c *Compressor, in []byte, os *outputBitstream) {
 						curPos++
 					}
 					if ins != count {
-						// The hashes of the bytes after the match (no
-						// slide was skipped: small inputs only).
+						// The hashes of the bytes after the match, and the
+						// slide that inserting the skipped positions would
+						// have done (at cur_pos MATCHFINDER_WINDOW_SIZE;
+						// nothing is written to the tables in between, so
+						// sliding here leaves them the same).
 						seq := loadLE32(in, inNext+int(length))
 						nextHash3 = lzHash(seq&0xFFFFFF, b3)
 						nextHash4 = lzHash(seq, b4)
+						if inNext+int(length)-inCurBase > matchfinderWindowSize {
+							mf.slideWindow()
+							inCurBase += matchfinderWindowSize
+						}
 					}
 				}
 				inNext += int(length)

@@ -4,7 +4,8 @@
 // lz_hash >> (32 - HC3ORD) / (32 - HC4ORD), so only the first 2^HC3ORD /
 // 2^HC4ORD heads are read or written. With MAXINS defined (the small-input
 // variants), at most MAXINS positions of a match after its first are
-// inserted (the input is shorter than a window, so no slide is skipped).
+// inserted (the window is then slid after the match if one of the skipped
+// positions would have slid it).
 // With NOBLOCKSPLIT defined (also the small-input variants), no block split
 // statistics are gathered and the loop does not return for a split check.
 
@@ -200,6 +201,16 @@ gskipend:
 	IMUL3L $0x1E35A7BD, BP, BP
 	SHRL   $(32-HC3ORD), R11
 	SHRL   $(32-HC4ORD), BP
+	// The slide that the insertion of the skipped positions would have
+	// done (one at cur_pos 0x8000, i.e. in_next + length - in_cur_base >
+	// 0x8000; nothing is written to the tables in between, so sliding
+	// here leaves them the same).
+	LEAQ   (BX)(R10*1), CX
+	SUBQ   R13, CX
+	CMPQ   CX, $0x8000
+	JLE    gskipdone
+	HCSLIDE(gmslide)
+	ADDQ   $0x8000, R13
 #endif
 
 gskipdone:

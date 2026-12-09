@@ -178,12 +178,13 @@ func hasGreedyLoopAsm(b3, b4 uint) bool {
 		return false
 	}
 	return b3 == hcMatchfinderHash3Order && b4 == hcMatchfinderHash4Order ||
-		b3+1 == b4 && b4 >= 11 && b4 <= 14 && smallInsertLimits == asmSmallInsertLimits && smallNoSplit
+		b3+1 == b4 && b4 >= smallMinOrder && b4 <= smallMaxHC4Order &&
+			smallInsertLimits == asmSmallInsertLimits && smallNoSplit
 }
 
 // asmSmallInsertLimits are the insert limits (MAXINS) of the small-input
 // variants of greedyLoopAsm, by hash4 order.
-var asmSmallInsertLimits = [15]uint32{11: 32, 13: 64, 14: 32}
+var asmSmallInsertLimits = [smallMaxHC4Order + 1]uint32{11: 32, 13: 64, 14: 32, 15: 32}
 
 // runGreedyLoopAsm runs the assembly loop for the hash4 order b4
 // (hasGreedyLoopAsm must hold). The calls are direct, so that the arguments
@@ -200,12 +201,14 @@ func runGreedyLoopAsm(b4 uint, pg *greedyState, freqs *deflateFreqs, stats *bloc
 		greedyLoop13Asm(pg, freqs, stats, in, st)
 	case 14:
 		greedyLoop14Asm(pg, freqs, stats, in, st)
+	case 15:
+		greedyLoop15Asm(pg, freqs, stats, in, st)
 	default:
 		greedyLoopAsm(pg, freqs, stats, in, st)
 	}
 }
 
-// greedyLoopNAsm (N = 11..14) is greedyLoopAsm with the hash orders N-1 / N
+// greedyLoopNAsm (N = 11..15) is greedyLoopAsm with the hash orders N-1 / N
 // instead of HC_MATCHFINDER_HASH3_ORDER / HASH4_ORDER (SetSmallInputTuning;
 // st.nextHash3 / st.nextHash4 are masked to N-1 / N bits on entry).
 //
@@ -220,3 +223,6 @@ func greedyLoop13Asm(pg *greedyState, freqs *deflateFreqs, stats *blockSplitStat
 
 //go:noescape
 func greedyLoop14Asm(pg *greedyState, freqs *deflateFreqs, stats *blockSplitStats, in []byte, st *greedyLoopState)
+
+//go:noescape
+func greedyLoop15Asm(pg *greedyState, freqs *deflateFreqs, stats *blockSplitStats, in []byte, st *greedyLoopState)

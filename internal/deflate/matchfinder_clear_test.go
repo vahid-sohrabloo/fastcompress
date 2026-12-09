@@ -207,7 +207,7 @@ func TestSparseClearSmallInputMix(t *testing.T) {
 	}
 	var steps []step
 	for i := range 160 {
-		n := 1 + r.IntN(20000)
+		n := 1 + r.IntN(70000)
 		if i%2 == 0 {
 			n = 1 + r.IntN(5000) // more inputs the sparse reset applies to
 		}
@@ -222,7 +222,7 @@ func TestSparseClearSmallInputMix(t *testing.T) {
 		}
 		h := 0
 		if r.IntN(2) == 0 {
-			h = r.IntN(min(n, 8000) + 1)
+			h = r.IntN(min(n, 32768) + 1)
 		}
 		steps = append(steps, step{in: in, hist: h, on: r.IntN(2) == 0, final: r.IntN(2) == 0})
 	}
