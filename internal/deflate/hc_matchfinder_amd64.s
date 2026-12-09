@@ -42,8 +42,12 @@
 //   R11 next_hashes[0]         R8  best_matchptr
 //   BP  next_hashes[1]         SI  seq4 (first 4 bytes)
 //   AX  cur_node4              DX  matchptr
-//   R14 the 4 bytes at strptr+best_len-3
-//   CX  lz_extend length       R9  scratch (lz_extend word, max_len)
+//   R14 the 4 bytes at strptr+best_len-3, and lz_extend's scratch (word,
+//       max_len): a candidate that does not beat best_len (best_len >= 4
+//       then) reloads it at the label rl before the walk goes on
+//   CX  lz_extend length
+// R9 is left alone (greedyLoopAsm and lazyLoopAsm keep their sequence pointer
+// there across positions).
 // AX holds a node as a signed mf_pos_t: sign-extended from the hash4 bucket,
 // in the chain walks the low 16 bits of the zero-extending MOVWLZX load of
 // next_tab (gcc's movzwl; a sign-extending load is a cycle slower on the
@@ -68,7 +72,7 @@
 #define HC4ORD 16
 
 // HCSEARCH(ML, NL, ns, sl, c4, l4, hv, nb, l5, n5, cd, e8, e1, d24, d16, d8,
-// dd, ed, ot): hc_matchfinder_longest_match written in where it is used (as
+// dd, ed, rl, ot): hc_matchfinder_longest_match written in where it is used (as
 // gcc forceinlines it), with the registers listed above except that
 // next_hashes[0] / next_hashes[1] are in R11 / BP (gcc keeps them in two
 // registers across the compressors' loops) and max_len / nice_len are read
@@ -79,17 +83,17 @@
 // length 4 check, l4 the length 4 chain walk, hv a known match of length >= 4,
 // nb a new best length, l5 / n5 the chain walk for longer matches, cd a
 // candidate, e8 / e1 lz_extend's 8-byte and 1-byte steps, d24 / d16 / d8 / dd
-// the first differing word, ed the extended length. In order: the slide at
-// cur_pos == MATCHFINDER_WINDOW_SIZE (PADDSW of 0x8000 over the struct), the
-// cutoff, the max_len < 5 exit, the bucket insertion (hash3_tab, hash4_tab,
-// next_tab), the next hashes with their prefetches, the length 3 check, the
-// length 4 walk, then the walk for longer matches with lz_extend (32 bytes,
-// then 8, then 1 at a time; its TZCNTQ runs only on a nonzero XOR word, for
-// which TZCNT (REP BSF) and BSF give the same result, so the encoding is
-// correct on CPUs without BMI1 too). The chain-walk loop heads are 32-byte
-// aligned (PCALIGN). Its accesses are listed in the BOUNDS block of
-// hcLongestMatchAsmForTest.
-#define HCSEARCH(ML, NL, ns, sl, c4, l4, hv, nb, l5, n5, cd, e8, e1, d24, d16, d8, dd, ed, ot) \
+// the first differing word, ed the extended length, rl the R14 reload. In
+// order: the slide at cur_pos == MATCHFINDER_WINDOW_SIZE (PADDSW of 0x8000
+// over the struct), the cutoff, the max_len < 5 exit, the bucket insertion
+// (hash3_tab, hash4_tab, next_tab), the next hashes with their prefetches,
+// the length 3 check, the length 4 walk, then the walk for longer matches
+// with lz_extend (32 bytes, then 8, then 1 at a time; its TZCNTQ runs only on
+// a nonzero XOR word, for which TZCNT (REP BSF) and BSF give the same result,
+// so the encoding is correct on CPUs without BMI1 too). The chain-walk loop
+// heads are 32-byte aligned (PCALIGN). Its accesses are listed in the BOUNDS
+// block of hcLongestMatchAsmForTest.
+#define HCSEARCH(ML, NL, ns, sl, c4, l4, hv, nb, l5, n5, cd, e8, e1, d24, d16, d8, dd, ed, rl, ot) \
 	MOVQ BX, CX; \
 	SUBQ R13, CX; \
 	CMPL CX, $0x8000; \
@@ -191,39 +195,42 @@ n5: \
 	DECL    R12; \
 	JNZ     l5; \
 	JMP     ot; \
+rl: \
+	MOVL -3(BX)(R10*1), R14; \
+	JMP  n5; \
 cd: \
 	MOVL $4, CX; \
-	MOVL ML, R9; \
-	SUBL CX, R9; \
-	CMPL R9, $32; \
+	MOVL ML, R14; \
+	SUBL CX, R14; \
+	CMPL R14, $32; \
 	JB   e8; \
-	MOVQ (DX)(CX*1), R9; \
-	XORQ (BX)(CX*1), R9; \
+	MOVQ (DX)(CX*1), R14; \
+	XORQ (BX)(CX*1), R14; \
 	JNZ  dd; \
-	MOVQ 8(DX)(CX*1), R9; \
-	XORQ 8(BX)(CX*1), R9; \
+	MOVQ 8(DX)(CX*1), R14; \
+	XORQ 8(BX)(CX*1), R14; \
 	JNZ  d8; \
-	MOVQ 16(DX)(CX*1), R9; \
-	XORQ 16(BX)(CX*1), R9; \
+	MOVQ 16(DX)(CX*1), R14; \
+	XORQ 16(BX)(CX*1), R14; \
 	JNZ  d16; \
-	MOVQ 24(DX)(CX*1), R9; \
-	XORQ 24(BX)(CX*1), R9; \
+	MOVQ 24(DX)(CX*1), R14; \
+	XORQ 24(BX)(CX*1), R14; \
 	JNZ  d24; \
 	ADDL $32, CX; \
 e8: \
-	LEAL 8(CX), R9; \
-	CMPL R9, ML; \
+	LEAL 8(CX), R14; \
+	CMPL R14, ML; \
 	JA   e1; \
-	MOVQ (DX)(CX*1), R9; \
-	XORQ (BX)(CX*1), R9; \
+	MOVQ (DX)(CX*1), R14; \
+	XORQ (BX)(CX*1), R14; \
 	JNZ  dd; \
 	ADDL $8, CX; \
 	JMP  e8; \
 e1: \
 	CMPL    CX, ML; \
 	JAE     ed; \
-	MOVBLZX (DX)(CX*1), R9; \
-	CMPB    R9, (BX)(CX*1); \
+	MOVBLZX (DX)(CX*1), R14; \
+	CMPB    R14, (BX)(CX*1); \
 	JNE     ed; \
 	INCL    CX; \
 	JMP     e1; \
@@ -234,12 +241,12 @@ d16: \
 d8: \
 	ADDL $8, CX; \
 dd: \
-	TZCNTQ R9, R9; \
-	SHRL   $3, R9; \
-	ADDL   R9, CX; \
+	TZCNTQ R14, R14; \
+	SHRL   $3, R14; \
+	ADDL   R14, CX; \
 ed: \
 	CMPL CX, R10; \
-	JBE  n5; \
+	JBE  rl; \
 	MOVL CX, R10; \
 	MOVQ DX, R8; \
 	CMPL R10, NL; \
@@ -263,7 +270,7 @@ ot:
 // the hash orders (15 / 16, HC_MATCHFINDER_HASH3_ORDER / HASH4_ORDER, except
 // in the small-input variants of greedyLoopAsm, see small_input.go): the
 // hashes are < 2^HC3ORD / 2^HC4ORD.
-#define HCSEARCH258(NL, ns, sl, c4, l4, hv, nb, l5, n5, cd, e8, e1, d24, d16, d8, dd, ed, ot) \
+#define HCSEARCH258(NL, ns, sl, c4, l4, hv, nb, l5, n5, cd, e8, e1, d24, d16, d8, dd, ed, rl, ot) \
 	MOVQ BX, CX; \
 	SUBQ R13, CX; \
 	CMPL CX, $0x8000; \
@@ -363,35 +370,38 @@ n5: \
 	DECL    R12; \
 	JNZ     l5; \
 	JMP     ot; \
+rl: \
+	MOVL -3(BX)(R10*1), R14; \
+	JMP  n5; \
 cd: \
 	MOVL $4, CX; \
-	MOVQ (DX)(CX*1), R9; \
-	XORQ (BX)(CX*1), R9; \
+	MOVQ (DX)(CX*1), R14; \
+	XORQ (BX)(CX*1), R14; \
 	JNZ  dd; \
-	MOVQ 8(DX)(CX*1), R9; \
-	XORQ 8(BX)(CX*1), R9; \
+	MOVQ 8(DX)(CX*1), R14; \
+	XORQ 8(BX)(CX*1), R14; \
 	JNZ  d8; \
-	MOVQ 16(DX)(CX*1), R9; \
-	XORQ 16(BX)(CX*1), R9; \
+	MOVQ 16(DX)(CX*1), R14; \
+	XORQ 16(BX)(CX*1), R14; \
 	JNZ  d16; \
-	MOVQ 24(DX)(CX*1), R9; \
-	XORQ 24(BX)(CX*1), R9; \
+	MOVQ 24(DX)(CX*1), R14; \
+	XORQ 24(BX)(CX*1), R14; \
 	JNZ  d24; \
 	ADDL $32, CX; \
 e8: \
-	LEAL 8(CX), R9; \
-	CMPL R9, $258; \
+	LEAL 8(CX), R14; \
+	CMPL R14, $258; \
 	JA   e1; \
-	MOVQ (DX)(CX*1), R9; \
-	XORQ (BX)(CX*1), R9; \
+	MOVQ (DX)(CX*1), R14; \
+	XORQ (BX)(CX*1), R14; \
 	JNZ  dd; \
 	ADDL $8, CX; \
 	JMP  e8; \
 e1: \
 	CMPL    CX, $258; \
 	JAE     ed; \
-	MOVBLZX (DX)(CX*1), R9; \
-	CMPB    R9, (BX)(CX*1); \
+	MOVBLZX (DX)(CX*1), R14; \
+	CMPB    R14, (BX)(CX*1); \
 	JNE     ed; \
 	INCL    CX; \
 	JMP     e1; \
@@ -402,12 +412,12 @@ d16: \
 d8: \
 	ADDL $8, CX; \
 dd: \
-	TZCNTQ R9, R9; \
-	SHRL   $3, R9; \
-	ADDL   R9, CX; \
+	TZCNTQ R14, R14; \
+	SHRL   $3, R14; \
+	ADDL   R14, CX; \
 ed: \
 	CMPL CX, R10; \
-	JBE  n5; \
+	JBE  rl; \
 	MOVL CX, R10; \
 	MOVQ DX, R8; \
 	CMPL R10, NL; \
@@ -474,7 +484,7 @@ TEXT ·hcLongestMatchAsmForTest(SB), NOSPLIT, $8-80
 	ANDL $0x7FFF, R11
 	MOVL 4(SI), BP
 	ANDL $0xFFFF, BP
-	HCSEARCH(maxLen+52(FP), niceLen+56(FP), hns, hsl, hc4, hl4, hhv, hnb, hl5, hn5, hcd, he8, he1, hd24, hd16, hd8, hdd, hed, hout)
+	HCSEARCH(maxLen+52(FP), niceLen+56(FP), hns, hsl, hc4, hl4, hhv, hnb, hl5, hn5, hcd, he8, he1, hd24, hd16, hd8, hdd, hed, hrl, hout)
 	MOVQ nextHashes+64(FP), SI
 	MOVL R11, 0(SI)
 	MOVL BP, 4(SI)
@@ -516,7 +526,7 @@ TEXT ·hcLongestMatch258AsmForTest(SB), NOSPLIT, $8-80
 	ANDL $0x7FFF, R11
 	MOVL 4(SI), BP
 	ANDL $0xFFFF, BP
-	HCSEARCH258(niceLen+52(FP), xns, xsl, xc4, xl4, xhv, xnb, xl5, xn5, xcd, xe8, xe1, xd24, xd16, xd8, xdd, xed, xout)
+	HCSEARCH258(niceLen+52(FP), xns, xsl, xc4, xl4, xhv, xnb, xl5, xn5, xcd, xe8, xe1, xd24, xd16, xd8, xdd, xed, xrl, xout)
 	MOVQ nextHashes+64(FP), SI
 	MOVL R11, 0(SI)
 	MOVL BP, 4(SI)
@@ -582,9 +592,11 @@ lbl: \
 // are those of the Go loop of deflateCompressGreedy.
 // Registers across positions: DI pg, BX in_next, R13 in_cur_base, R11 / BP
 // next_hashes[0] / [1] (as gcc keeps them; BP as a general register, not a
-// frame pointer: see the file header); the rest of the state is in the frame
-// (C keeps most of it in memory too), and the search clobbers every other
-// register.
+// frame pointer: see the file header), R9 the sequence pointer (the searches
+// leave it alone; it is spilled to seqp-8(SP) around the match skip, which
+// uses R9, and stored to st only on exit); the rest of
+// the state is in the frame (C keeps most of it in memory too), and the
+// search clobbers every other register.
 //
 // BOUNDS: preconditions (kept by deflateCompressGreedy): 0 <= st.inNext -
 // st.inCurBase <= 32768; st.inBlockBegin <= st.inNext <
@@ -668,13 +680,13 @@ TEXT ·greedyLoop15Asm(SB), NOSPLIT, $96-56
 #define HC3ORD 15
 #define HC4ORD 16
 
-// The lazy loop's frame slots (seqp, freqs and stats at the greedy loop's
-// offsets, which the L* macros use).
+// The lazy loop's frame slots (seqp (LSKIP's spill slot), freqs and stats at
+// the greedy loop's offsets, which the L* macros use).
 // LSEARCH(labels...): the search (HCSEARCH, its label arguments) with max_len,
 // nice_len and next_hashes from the frame (R10 best_len and R12 depth set by
 // the caller).
-#define LSEARCH(ns, sl, c4, l4, hv, nb, l5, n5, cd, e8, e1, d24, d16, d8, dd, ed, ot) \
-	HCSEARCH(maxlen-80(SP), nicelen-84(SP), ns, sl, c4, l4, hv, nb, l5, n5, cd, e8, e1, d24, d16, d8, dd, ed, ot)
+#define LSEARCH(ns, sl, c4, l4, hv, nb, l5, n5, cd, e8, e1, d24, d16, d8, dd, ed, rl, ot) \
+	HCSEARCH(maxlen-80(SP), nicelen-84(SP), ns, sl, c4, l4, hv, nb, l5, n5, cd, e8, e1, d24, d16, d8, dd, ed, rl, ot)
 
 // LADJUST: adjust_max_and_nice_len(max_len, nice_len, in_end - in_next).
 #define LADJUST(lbl) \
@@ -689,58 +701,55 @@ TEXT ·greedyLoop15Asm(SB), NOSPLIT, $96-56
 lbl:
 
 // LLIT(off): deflate_choose_literal(c, in_next[off], true, seq); clobbers AX,
-// CX, R9.
+// CX, R8 (dead after a search's offset).
 #define LLIT(off) \
 	MOVBLZX off(BX), AX; \
-	MOVQ    freqs-16(SP), R9; \
-	INCL    (R9)(AX*4); \
+	MOVQ    freqs-16(SP), R8; \
+	INCL    (R8)(AX*4); \
 	MOVL    AX, CX; \
 	SHRL    $5, CX; \
 	ANDL    $6, CX; \
 	ANDL    $1, AX; \
 	ORL     AX, CX; \
-	MOVQ    stats-24(SP), R9; \
-	INCL    (R9)(CX*4); \
-	INCL    OBS_NUM(R9); \
-	MOVQ    seqp-8(SP), R9; \
+	MOVQ    stats-24(SP), R8; \
+	INCL    (R8)(CX*4); \
+	INCL    OBS_NUM(R8); \
 	INCL    (R9)
 
 // LMATCH: deflate_choose_match(c, R10 length, AX offset, true, &seq);
-// clobbers CX, DX, R9.
+// clobbers CX, DX, R8.
 #define LMATCH \
 	MOVL    $256, CX; \
 	SUBL    AX, CX; \
 	SHRL    $29, CX; \
 	LEAL    -1(AX), DX; \
 	SHRL    CX, DX; \
-	LEAQ    ·deflateOffsetSlot(SB), R9; \
-	MOVBLZX (R9)(DX*1), DX; \
+	LEAQ    ·deflateOffsetSlot(SB), R8; \
+	MOVBLZX (R8)(DX*1), DX; \
 	LEAL    (DX)(CX*2), DX; \
-	MOVQ    freqs-16(SP), R9; \
+	MOVQ    freqs-16(SP), R8; \
 	LEAQ    ·deflateLengthSlot(SB), CX; \
 	MOVBLZX (CX)(R10*1), CX; \
-	INCL    FREQ_LEN(R9)(CX*4); \
-	INCL    FREQ_OFF(R9)(DX*4); \
-	MOVQ    stats-24(SP), R9; \
+	INCL    FREQ_LEN(R8)(CX*4); \
+	INCL    FREQ_OFF(R8)(DX*4); \
+	MOVQ    stats-24(SP), R8; \
 	CMPL    R10, $9; \
 	SBBL    CX, CX; \
 	INCL    CX; \
-	INCL    OBS_MATCH(R9)(CX*4); \
-	INCL    OBS_NUM(R9); \
-	MOVQ    seqp-8(SP), R9; \
+	INCL    OBS_MATCH(R8)(CX*4); \
+	INCL    OBS_NUM(R8); \
 	MOVL    R10, CX; \
 	SHLL    $23, CX; \
 	ORL     CX, (R9); \
 	MOVW    AX, 4(R9); \
 	MOVW    DX, 6(R9); \
 	ADDQ    $8, R9; \
-	MOVL    $0, (R9); \
-	MOVQ    R9, seqp-8(SP)
+	MOVL    $0, (R9)
 
 // LBETTER(thr, nl): falls through if the match (R10 length, AX offset) found
 // after the current one (curlen, curoff) is better: next_len >= cur_len &&
 // 4 * (next_len - cur_len) + (bsr32(cur_offset) - bsr32(next_offset)) > thr
-// (the offsets are not 0 then); else jumps to nl. Clobbers CX, DX, R9.
+// (the offsets are not 0 then); else jumps to nl. Clobbers CX, DX, R8.
 #define LBETTER(thr, nl) \
 	MOVL curlen-96(SP), CX; \
 	CMPL R10, CX; \
@@ -748,23 +757,25 @@ lbl:
 	MOVL R10, DX; \
 	SUBL CX, DX; \
 	SHLL $2, DX; \
-	MOVQ curoff-104(SP), R9; \
-	BSRL R9, R9; \
-	ADDL R9, DX; \
-	BSRL AX, R9; \
-	SUBL R9, DX; \
+	MOVQ curoff-104(SP), R8; \
+	BSRL R8, R8; \
+	ADDL R8, DX; \
+	BSRL AX, R8; \
+	SUBL R8, DX; \
 	CMPL DX, $thr; \
 	JLE  nl
 
 // LSKIP(lp, rs, p1, sl, ns, dn): hc_matchfinder_skip_bytes(in_next, R12
 // count >= 1) (nothing if count + 5 > in_end - in_next), then in_next +=
-// count; clobbers AX, CX, DX, SI, R8, R9, R12, R14, R15, X0-X4 (R8 is dead
-// after the match: the next search sets it). Two positions per step while
+// count; clobbers AX, CX, DX, SI, R8, R12, R14, R15, X0-X4 (R8 is dead
+// after the match: the next search sets it); R9 (the sequence pointer) is
+// spilled to seqp-8(SP) and reloaded. Two positions per step while
 // both are left and neither needs a slide, then one per step with the slide
 // check, as in the skip of greedyLoopAsm (hc_greedy_loop_amd64.h, which
 // explains it).
 #define LSKIP(lp, rs, p1, sl, ns, dn) \
 	MOVL    R12, cnt-108(SP); \
+	MOVQ    R9, seqp-8(SP); \
 	LEAQ    5(BX)(R12*1), CX; \
 	CMPQ    CX, inend-32(SP); \
 	JHI     dn; \
@@ -850,6 +861,7 @@ ns: \
 	DECL    R12; \
 	JNZ     p1; \
 dn: \
+	MOVQ   seqp-8(SP), R9; \
 	MOVL   cnt-108(SP), CX; \
 	ADDQ   CX, BX
 
@@ -870,8 +882,10 @@ dn: \
 // then evaluates should_end_block). Semantics are those of the Go loop of
 // deflateCompressLazyGeneric. Registers across positions: DI pg, BX in_next,
 // R13 in_cur_base, R11 / BP next_hashes[0] / [1] (BP a general register,
-// not a frame pointer: see the file header); the rest of the state is in the
-// frame (max_len / nice_len are the searches' memory operands).
+// not a frame pointer: see the file header), R9 the sequence pointer (the
+// searches leave it alone; LSKIP spills it to seqp-8(SP) around its use of
+// R9; stored to st only on exit); the rest of the state is in the frame
+// (max_len / nice_len are the searches' memory operands).
 //
 // BOUNDS: preconditions (kept by deflateCompressLazyGeneric): st.inNext <
 // st.nextRecalcMinLen; 0 <= st.inNext - st.inCurBase <= 32768;
@@ -921,9 +935,6 @@ TEXT ·lazyLoopAsm(SB), NOSPLIT, $112-56
 	MOVQ 32(AX), CX
 	ADDQ R9, CX
 	MOVQ CX, recalc-64(SP)
-	MOVQ 40(AX), CX
-	LEAQ GSEQ_OFF(DI)(CX*8), CX
-	MOVQ CX, seqp-8(SP)
 	LEAQ GSEQ_END(DI), CX
 	MOVQ CX, seqend-48(SP)
 	MOVL 48(AX), R11
@@ -940,6 +951,8 @@ TEXT ·lazyLoopAsm(SB), NOSPLIT, $112-56
 	MOVL CX, depth-88(SP)
 	MOVL 72(AX), CX
 	MOVL CX, lazy2-92(SP)
+	MOVQ 40(AX), R9
+	LEAQ GSEQ_OFF(DI)(R9*8), R9 // seqp (R9 across positions)
 
 lstep:
 	CMPQ BX, recalc-64(SP)
@@ -948,7 +961,7 @@ lstep:
 	MOVL minlen-76(SP), R10
 	DECL R10                  // best_len = min_len - 1
 	MOVL depth-88(SP), R12
-	LSEARCH(s1ns, s1sl, s1c4, s1l4, s1hv, s1nb, s1l5, s1n5, s1cd, s1e8, s1e1, s1d24, s1d16, s1d8, s1dd, s1ed, s1ot)
+	LSEARCH(s1ns, s1sl, s1c4, s1l4, s1hv, s1nb, s1l5, s1n5, s1cd, s1e8, s1e1, s1d24, s1d16, s1d8, s1dd, s1ed, s1rl, s1ot)
 	CMPL R10, minlen-76(SP)
 	JB   llit                 // cur_len < min_len
 	MOVQ BX, AX
@@ -973,7 +986,7 @@ lhloop:
 	DECL R10
 	MOVL depth-88(SP), R12
 	SHRL $1, R12              // max_search_depth >> 1
-	LSEARCH(s2ns, s2sl, s2c4, s2l4, s2hv, s2nb, s2l5, s2n5, s2cd, s2e8, s2e1, s2d24, s2d16, s2d8, s2dd, s2ed, s2ot)
+	LSEARCH(s2ns, s2sl, s2c4, s2l4, s2hv, s2nb, s2l5, s2n5, s2cd, s2e8, s2e1, s2d24, s2d16, s2d8, s2dd, s2ed, s2rl, s2ot)
 	MOVQ BX, AX
 	SUBQ R8, AX               // next_offset
 	INCQ BX
@@ -991,7 +1004,7 @@ lnot1:
 	DECL R10
 	MOVL depth-88(SP), R12
 	SHRL $2, R12              // max_search_depth >> 2
-	LSEARCH(s3ns, s3sl, s3c4, s3l4, s3hv, s3nb, s3l5, s3n5, s3cd, s3e8, s3e1, s3d24, s3d16, s3d8, s3dd, s3ed, s3ot)
+	LSEARCH(s3ns, s3sl, s3c4, s3l4, s3hv, s3nb, s3l5, s3n5, s3cd, s3e8, s3e1, s3d24, s3d16, s3d8, s3dd, s3ed, s3rl, s3ot)
 	MOVQ BX, AX
 	SUBQ R8, AX
 	INCQ BX
@@ -1034,12 +1047,11 @@ llit:
 lend:
 	CMPQ BX, blockend-40(SP)
 	JAE  ldone
-	MOVQ seqp-8(SP), R9
 	CMPQ R9, seqend-48(SP)
 	JAE  ldone
 	// ready_to_check_block(&c->split_stats, in_block_begin, in_next, in_end)
-	MOVQ stats-24(SP), R9
-	CMPL OBS_NUM(R9), $512
+	MOVQ stats-24(SP), CX
+	CMPL OBS_NUM(CX), $512
 	JB   lstep
 	MOVQ BX, CX
 	SUBQ blockbegin-56(SP), CX
@@ -1051,17 +1063,16 @@ lend:
 	JLT  lstep
 
 ldone:
-	MOVQ in_base+24(FP), R9
 	MOVQ st+48(FP), AX
+	LEAQ GSEQ_OFF(DI), DX
+	SUBQ DX, R9
+	SHRQ $3, R9
+	MOVQ R9, 40(AX)           // st.seq (R9 is stored only here)
+	MOVQ in_base+24(FP), R9
 	SUBQ R9, BX
 	MOVQ BX, 0(AX)
 	SUBQ R9, R13
 	MOVQ R13, 8(AX)
-	MOVQ seqp-8(SP), CX
-	LEAQ GSEQ_OFF(DI), DX
-	SUBQ DX, CX
-	SHRQ $3, CX
-	MOVQ CX, 40(AX)
 	MOVL R11, 48(AX)
 	MOVL BP, 52(AX)
 	MOVL maxlen-80(SP), CX

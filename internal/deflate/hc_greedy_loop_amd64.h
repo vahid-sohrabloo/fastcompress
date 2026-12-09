@@ -31,9 +31,6 @@
 	MOVQ 24(AX), CX
 	ADDQ R9, CX
 	MOVQ CX, blockend-40(SP)
-	MOVQ 32(AX), CX
-	LEAQ GSEQ_OFF(DI)(CX*8), CX
-	MOVQ CX, seqp-8(SP)
 	LEAQ GSEQ_END(DI), CX
 	MOVQ CX, seqend-48(SP)
 	MOVL 40(AX), R11
@@ -46,6 +43,8 @@
 	MOVL CX, nicelen-64(SP)
 	MOVL 56(AX), CX
 	MOVL CX, depth-60(SP)
+	MOVQ 32(AX), R9
+	LEAQ GSEQ_OFF(DI)(R9*8), R9 // seqp (R9 across positions)
 
 gstep:
 	CMPQ BX, limit-32(SP)
@@ -53,7 +52,7 @@ gstep:
 	MOVL minlen-56(SP), R10
 	DECL R10                  // best_len = min_len - 1
 	MOVL depth-60(SP), R12
-	HCSEARCH258(nicelen-64(SP), gns, gsl, gc4, gl4, ghv, gnb, gl5, gn5, gcd, ge8, ge1, gd24, gd16, gd8, gdd, ged, got)
+	HCSEARCH258(nicelen-64(SP), gns, gsl, gc4, gl4, ghv, gnb, gl5, gn5, gcd, ge8, ge1, gd24, gd16, gd8, gdd, ged, grl, got)
 
 gchoose:
 	// length >= min_len && (length > DEFLATE_MIN_MATCH_LEN || offset <= 4096)
@@ -73,23 +72,22 @@ gmatch:
 	SHRL    $29, CX           // n = (256 - offset) >> 29
 	LEAL    -1(AX), DX
 	SHRL    CX, DX
-	LEAQ    ·deflateOffsetSlot(SB), R9
-	MOVBLZX (R9)(DX*1), DX
+	LEAQ    ·deflateOffsetSlot(SB), R8
+	MOVBLZX (R8)(DX*1), DX
 	LEAL    (DX)(CX*2), DX    // offset_slot
-	MOVQ    freqs-16(SP), R9
+	MOVQ    freqs-16(SP), R8
 	LEAQ    ·deflateLengthSlot(SB), CX
 	MOVBLZX (CX)(R10*1), CX
-	INCL    FREQ_LEN(R9)(CX*4) // litlen[DEFLATE_FIRST_LEN_SYM + length_slot]++
-	INCL    FREQ_OFF(R9)(DX*4) // offset[offset_slot]++
+	INCL    FREQ_LEN(R8)(CX*4) // litlen[DEFLATE_FIRST_LEN_SYM + length_slot]++
+	INCL    FREQ_OFF(R8)(DX*4) // offset[offset_slot]++
 #ifndef NOBLOCKSPLIT
-	MOVQ    stats-24(SP), R9
+	MOVQ    stats-24(SP), R8
 	CMPL    R10, $9
 	SBBL    CX, CX
 	INCL    CX                // length >= 9
-	INCL    OBS_MATCH(R9)(CX*4) // observe_match
-	INCL    OBS_NUM(R9)
+	INCL    OBS_MATCH(R8)(CX*4) // observe_match
+	INCL    OBS_NUM(R8)
 #endif
-	MOVQ    seqp-8(SP), R9
 	MOVL    R10, CX
 	SHLL    $23, CX
 	ORL     CX, (R9)          // litrunlen_and_length |= length << SEQ_LENGTH_SHIFT
@@ -97,7 +95,7 @@ gmatch:
 	MOVW    DX, 6(R9)
 	ADDQ    $8, R9            // seq++
 	MOVL    $0, (R9)
-	MOVQ    R9, seqp-8(SP)
+	MOVQ    R9, seqp-8(SP)    // spilled: the skip uses R9
 
 	// hc_matchfinder_skip_bytes(in_next + 1, length - 1)
 	LEAQ 5(BX)(R10*1), CX
@@ -214,40 +212,39 @@ gskipend:
 #endif
 
 gskipdone:
+	MOVQ seqp-8(SP), R9
 	ADDQ R10, BX              // in_next += length
-	JMP  gendcheck
+	CMPQ R9, seqend-48(SP)
+	JB   gendcheck            // (only a match advances seq)
+	JMP  gdone
 
 gliteral:
 	// deflate_choose_literal(c, *in_next++, true, seq)
 	MOVBLZX (BX), AX
-	MOVQ    freqs-16(SP), R9
-	INCL    (R9)(AX*4)
+	MOVQ    freqs-16(SP), R8
+	INCL    (R8)(AX*4)
 #ifndef NOBLOCKSPLIT
 	MOVL    AX, CX
 	SHRL    $5, CX
 	ANDL    $6, CX
 	ANDL    $1, AX
 	ORL     AX, CX            // ((lit >> 5) & 0x6) | (lit & 1)
-	MOVQ    stats-24(SP), R9
-	INCL    (R9)(CX*4)        // observe_literal
-	INCL    OBS_NUM(R9)
+	MOVQ    stats-24(SP), R8
+	INCL    (R8)(CX*4)        // observe_literal
+	INCL    OBS_NUM(R8)
 #endif
-	MOVQ    seqp-8(SP), R9
 	INCL    (R9)
 	INCQ    BX
 
 gendcheck:
 	CMPQ BX, blockend-40(SP)
 	JAE  gdone
-	MOVQ seqp-8(SP), R9
-	CMPQ R9, seqend-48(SP)
-	JAE  gdone
 #ifdef NOBLOCKSPLIT
 	JMP  gstep                // no block splitting: no statistics
 #endif
 	// ready_to_check_block(&c->split_stats, in_block_begin, in_next, in_end)
-	MOVQ stats-24(SP), R9
-	CMPL OBS_NUM(R9), $512
+	MOVQ stats-24(SP), CX
+	CMPL OBS_NUM(CX), $512
 	JB   gstep
 	MOVQ BX, CX
 	SUBQ blockbegin-80(SP), CX
@@ -259,17 +256,16 @@ gendcheck:
 	JLT  gstep
 
 gdone:
-	MOVQ in_base+24(FP), R9
 	MOVQ st+48(FP), AX
+	LEAQ GSEQ_OFF(DI), DX
+	SUBQ DX, R9
+	SHRQ $3, R9
+	MOVQ R9, 32(AX)           // st.seq (R9 is stored only here)
+	MOVQ in_base+24(FP), R9
 	SUBQ R9, BX
 	MOVQ BX, 0(AX)
 	SUBQ R9, R13
 	MOVQ R13, 8(AX)
-	MOVQ seqp-8(SP), CX
-	LEAQ GSEQ_OFF(DI), DX
-	SUBQ DX, CX
-	SHRQ $3, CX
-	MOVQ CX, 32(AX)
 	MOVL R11, 40(AX)
 	MOVL BP, 44(AX)
 	RET
@@ -291,5 +287,5 @@ gtail:
 	MOVL    minlen-56(SP), R10
 	DECL    R10
 	MOVL    depth-60(SP), R12
-	HCSEARCH(maxlen-72(SP), tnice-68(SP), gtns, gtsl, gtc4, gtl4, gthv, gtnb, gtl5, gtn5, gtcd, gte8, gte1, gtd24, gtd16, gtd8, gtdd, gted, gtot)
+	HCSEARCH(maxlen-72(SP), tnice-68(SP), gtns, gtsl, gtc4, gtl4, gthv, gtnb, gtl5, gtn5, gtcd, gte8, gte1, gtd24, gtd16, gtd8, gtdd, gted, gtrl, gtot)
 	JMP     gchoose
