@@ -13,6 +13,9 @@
 //
 // It lives in its own module, versioned apart from the codecs.
 //
+// Transport is the client side: it asks for compressed responses and
+// decodes them as they are read.
+//
 // # Negotiation
 //
 // The coding comes from the request's Accept-Encoding: the enabled coding
