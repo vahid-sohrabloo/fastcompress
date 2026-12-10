@@ -3,6 +3,14 @@
 // levels 1..4 compress an input of at most smallInputMax (64 KiB) bytes
 // differently from libdeflate:
 //
+//   - Level 1, on an input compressed without history (Compress, or the
+//     first CompressChunk of a stream without a dictionary) and without
+//     SetSkipIncompressible: a different, faster search
+//     (compress_fastest_small.go), about 1.2-1.9x as fast as level 1
+//     without the tuning on 1-64 KiB JSON for 2-5.5% more output. Its
+//     table (64 KiB) is allocated when the tuning is first turned on.
+//     Otherwise (with history or SetSkipIncompressible) level 1 uses
+//     libdeflate's search with the smaller hash table below.
 //   - Smaller hash tables. libdeflate sizes its matchfinder hash tables for
 //     any input (level 1: 1 << 15 buckets, 128 KiB; levels 2..4: 1 << 15 +
 //     1 << 16 heads, 192 KiB) and every call empties them all, which on a
@@ -24,9 +32,10 @@
 //     every position of the long matches of such data was most of the time
 //     at 8-64 KiB).
 //
-// The output is valid DEFLATE like any other, within a few tenths of a
-// percent of libdeflate's size at the same level (smaller at level 3 on the
-// JSON corpus of the benchmarks up to 16 KiB, the same at 16-64 KiB).
+// The output is valid DEFLATE like any other. At levels 2..4 it is within a
+// few tenths of a percent of libdeflate's size at the same level (smaller
+// at level 3 on the JSON corpus of the benchmarks up to 16 KiB, the same at
+// 16-64 KiB); at level 1 see above.
 // Larger inputs, levels 0 and 5..12 and HuffmanOnly are unaffected.
 //
 // Above 32 KiB (history included) the window slides during the run, as
@@ -77,7 +86,17 @@ var (
 // a new Compressor). With it on, levels 1..4 compress inputs of at most
 // 64 KiB (smallInputMax) faster, as described above; the output then
 // differs from libdeflate's. Other levels and larger inputs are unaffected.
-func (c *Compressor) SetSmallInputTuning(on bool) { c.smallInput = on }
+// At level 1 the first call with on allocates the 64 KiB table of the
+// small-input search; it is kept when the tuning is turned off.
+func (c *Compressor) SetSmallInputTuning(on bool) {
+	c.smallInput = on
+	// Level 1: the table of its small-input search (allocated once, kept
+	// when the tuning is turned off).
+	if on && c.pf != nil && c.pf.fsTab == nil {
+		c.pf.fsTab = new([1 << fsOrder]uint32)
+		c.pf.fsBase = fsBaseMin
+	}
+}
 
 // SmallInputTuning reports whether the small-input tuning is on.
 func (c *Compressor) SmallInputTuning() bool { return c.smallInput }

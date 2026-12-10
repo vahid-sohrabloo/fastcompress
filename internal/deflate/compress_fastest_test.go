@@ -458,6 +458,37 @@ func TestCompressLevel1NoAlloc(t *testing.T) {
 	}
 }
 
+// With the small-input tuning on (level 1's small-input search up to
+// 64 KiB) Compress does not allocate either; the table is allocated by
+// SetSmallInputTuning(true), once.
+func TestCompressLevel1SmallInputNoAlloc(t *testing.T) {
+	c := mustCompressor(t, 1)
+	if a := testing.AllocsPerRun(5, func() { c.SetSmallInputTuning(true); c.SetSmallInputTuning(false) }); a != 0 {
+		t.Errorf("%v allocs per SetSmallInputTuning after the first", a)
+	}
+	c.SetSmallInputTuning(true)
+	src := jsonLike(7, 100000)
+	dst := make([]byte, c.CompressBound(len(src)))
+	for _, n := range []int{52, 1000, 20000, smallInputMax, 100000} {
+		allocs := testing.AllocsPerRun(20, func() {
+			if c.Compress(dst, src[:n]) == 0 {
+				t.Fatal("compress failed")
+			}
+		})
+		if allocs != 0 {
+			t.Errorf("n=%d: %v allocs per Compress", n, allocs)
+		}
+	}
+	allocs := testing.AllocsPerRun(20, func() {
+		if c.Compress(dst[:10], src[:5000]) != 0 {
+			t.Fatal("overflow not reported")
+		}
+	})
+	if allocs != 0 {
+		t.Errorf("overflow: %v allocs per Compress", allocs)
+	}
+}
+
 // The walker itself, on streams of known shape.
 func TestBlockWalker(t *testing.T) {
 	buf := make([]byte, 70010)

@@ -38,6 +38,12 @@ type fastestState struct {
 	// MATCHFINDER_INITVAL when it started; for Compressor.clearMatchfinder.
 	runOrd   uint
 	runClean bool
+
+	// Not in C (compress_fastest_small.go): the table of the small-input
+	// search, allocated by SetSmallInputTuning(true), and the base of its
+	// next run.
+	fsTab  *[1 << fsOrder]uint32
+	fsBase uint32
 }
 
 // fastestLoopState is the state fastestLoopAsm reads and updates (the
@@ -90,6 +96,14 @@ func deflateCompressFastest(c *Compressor, in []byte, os *outputBitstream) {
 	niceLen := min(c.niceMatchLength, maxLen)
 	nextHash := uint32(0)
 	pf := c.pf
+	// not in C (SetSmallInputTuning, compress_fastest_small.go): a small
+	// input has its own search. It does not use the ht matchfinder, so
+	// there is nothing to reset after the run (clearMatchfinder).
+	if c.useFastestSmall(inEnd) {
+		pf.runClean = false
+		deflateCompressFastestSmall(c, in, os)
+		return
+	}
 	mf := &pf.htMf
 	// not in C (SetSmallInputTuning, small_input.go): the hash order, lower
 	// for a small input; with the full order the output is C's.

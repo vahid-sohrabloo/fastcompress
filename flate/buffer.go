@@ -120,18 +120,29 @@ func (c *Compressor) SkipIncompressible() bool { return c.c.SkipIncompressible()
 
 // SetSmallInputTuning turns the small-input tuning on or off (off by
 // default), for many small payloads compressed one by one. With it on,
-// levels 1..4 compress inputs of at most 64 KiB with match-finder hash
-// tables sized to the input (level 1: up to 8 KiB) instead of libdeflate's
-// fixed 128-192 KiB ones, which every call must clear, and levels 2..4 also
-// with a search tuned for small inputs (longer nice lengths, fewer
-// positions of long matches indexed, no block splitting). On 1-16 KiB JSON
-// this is about 1.2-1.35x faster at levels 2..4 (level 1: 1.05-1.25x, more
-// on smaller inputs) at about the same size: level 3 is 0.1-0.3% smaller,
-// level 1 up to 0.2% larger. On 16-64 KiB JSON levels 2..4 are about
-// 1.4x faster; the output is the same size at level 3, 0.6% smaller at
-// level 2 and 0.1% larger at level 4. The output then differs from
-// libdeflate's (it still decodes with any DEFLATE decoder). Other levels
-// and larger inputs are unaffected.
+// levels 1..4 compress inputs of at most 64 KiB faster.
+//
+// Level 1 compresses such an input, when it has no history (Compress,
+// AppendCompress, or a Writer's first chunk without a dictionary) and
+// SetSkipIncompressible is off, with a different, simpler search: one
+// hash-table probe per position, skipping ahead over data without
+// matches. On 1-64 KiB JSON it is about 1.2-1.9x as fast as level 1
+// without the tuning (1.4-2.3x as fast as level 3 with it) for 2-5.5%
+// more output. The first SetSmallInputTuning(true) at level 1 allocates
+// its 64 KiB table. Other level 1 inputs (with history or
+// SetSkipIncompressible) use a hash table sized to the input (up to
+// 8 KiB) instead of libdeflate's 128 KiB one.
+//
+// Levels 2..4 use match-finder hash tables sized to the input instead of
+// libdeflate's fixed 128-192 KiB ones, which every call must clear, and a
+// search tuned for small inputs (longer nice lengths, fewer positions of
+// long matches indexed, no block splitting). On 1-16 KiB JSON this is about
+// 1.2-1.35x faster at about the same size (level 3 is 0.1-0.3% smaller).
+// On 16-64 KiB JSON they are about 1.4x faster; the output is the same size
+// at level 3, 0.6% smaller at level 2 and 0.1% larger at level 4.
+//
+// The output then differs from libdeflate's (it still decodes with any
+// DEFLATE decoder). Other levels and larger inputs are unaffected.
 func (c *Compressor) SetSmallInputTuning(on bool) { c.c.SetSmallInputTuning(on) }
 
 // SmallInputTuning reports whether the small-input tuning is on
