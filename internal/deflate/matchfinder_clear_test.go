@@ -192,7 +192,8 @@ func TestSparseClearChunkReuseMatchesFresh(t *testing.T) {
 
 // A Compressor reused with SetSmallInputTuning toggled between inputs (on
 // levels 1..4 a small input then hashes with lower orders and empties only
-// the buckets it uses; on levels 5..12 the option has no effect) gives each
+// the buckets it uses, at level 1 only with a history: without one level 1
+// has its own search; on levels 5..12 the option has no effect) gives each
 // input the output of a fresh Compressor with the same setting, through
 // Compress and CompressChunk (with and without history), and its tables
 // are all MATCHFINDER_INITVAL across their full size whenever it marks them
@@ -280,7 +281,10 @@ func TestSparseClearSmallInputMix(t *testing.T) {
 						if cleanRuns == 0 {
 							t.Fatal("no run used the sparse reset")
 						}
-						if level <= 4 && smallCleanRuns == 0 {
+						// (Level 1 compresses the small inputs of Compress with
+						// the tuning on by its own search, compress_fastest_small.go:
+						// only CompressChunk with history uses the lower order.)
+						if level <= 4 && !(level == 1 && !chunk) && smallCleanRuns == 0 {
 							t.Fatal("no run with the lower orders used the sparse reset")
 						}
 					})

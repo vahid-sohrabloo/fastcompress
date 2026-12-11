@@ -107,3 +107,62 @@ func TestWriterSmallInputTuningRoundTrip(t *testing.T) {
 		}
 	}
 }
+
+// Level 1 with SetSmallInputTuning has its own search for inputs of at most
+// 64 KiB compressed without history: a Writer reaches it for the first
+// chunk of a stream without a dictionary (a stream written whole and closed
+// is then byte-identical to the Compressor's Compress with the tuning on),
+// and uses level 1's usual search for the chunks after a flush (with the
+// data before them as history) and with a dictionary. Every stream decodes.
+func TestWriterLevel1SmallInput(t *testing.T) {
+	c, err := flate.NewCompressor(1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	c.SetSmallInputTuning(true)
+	off, err := flate.NewCompressor(1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for i, n := range []int{100, 1500, 3000, 20000, 65536, 70000} {
+		data := streamData(uint64(i+70), n)
+		var b bytes.Buffer
+		z, err := flate.NewWriter(&b, 1)
+		if err != nil {
+			t.Fatal(err)
+		}
+		z.SetSmallInputTuning(true)
+		if _, err := z.Write(data); err != nil {
+			t.Fatal(err)
+		}
+		if err := z.Close(); err != nil {
+			t.Fatal(err)
+		}
+		want, err := c.AppendCompress(nil, data)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !bytes.Equal(b.Bytes(), want) {
+			t.Fatalf("%d bytes: Writer stream differs from Compress with the tuning", n)
+		}
+		if libd, _ := off.AppendCompress(nil, data); n >= 1500 && n <= 65536 && bytes.Equal(want, libd) {
+			t.Fatalf("%d bytes: output with the tuning equals level 1's without it", n)
+		}
+		for _, dict := range [][]byte{nil, streamData(96, 3000)} {
+			for _, flushProb := range []float64{0.3, 1} {
+				var b bytes.Buffer
+				z, err := flate.NewWriterDict(&b, 1, dict)
+				if err != nil {
+					t.Fatal(err)
+				}
+				z.SetSmallInputTuning(true)
+				writeAll(t, z, rand.New(rand.NewPCG(uint64(n), 9)), data, 2000, flushProb)
+				got, err := io.ReadAll(stdflate.NewReaderDict(bytes.NewReader(b.Bytes()), dict))
+				if err != nil || !bytes.Equal(got, data) {
+					t.Fatalf("%d bytes, dict %d, flushes %v: decoded %d bytes, err %v", n, len(dict), flushProb,
+						len(got), err)
+				}
+			}
+		}
+	}
+}

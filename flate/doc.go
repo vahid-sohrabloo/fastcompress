@@ -30,11 +30,11 @@
 //     (see Compressor.SetSkipIncompressible); the output then differs from
 //     libdeflate's around those ranges only.
 //   - Opt-in (SetSmallInputTuning on a Compressor or Writer, off by
-//     default): levels 2..4 compress inputs of at most 64 KiB (level 1: at
-//     most 8 KiB) with hash tables sized to the input and a search tuned for
-//     small inputs, faster on many small payloads (see
-//     Compressor.SetSmallInputTuning); the output then differs from
-//     libdeflate's.
+//     default): levels 2..4 compress inputs of at most 64 KiB with hash
+//     tables sized to the input and a search tuned for small inputs, and
+//     level 1 with a simpler search of its own (2-5.5% larger output),
+//     faster on many small payloads (see Compressor.SetSmallInputTuning);
+//     the output then differs from libdeflate's.
 //   - Levels are libdeflate's: NoCompression (0, stored blocks), BestSpeed
 //     (1) .. BestCompression (9), DefaultCompression (-1, which is level 6),
 //     and the extensions Level10..Level12 (MaxLevel), libdeflate's slower
@@ -167,6 +167,8 @@
 // the first time it is turned on (compressing still never allocates); it
 // is kept after SetSkipIncompressible(false) and reused if the shortcut is
 // turned on again.
+// At level 1, SetSmallInputTuning(true) likewise adds 64 KiB the first time
+// it is turned on.
 //
 // Compressors and Decompressors are not safe for concurrent use; separate
 // instances may be used concurrently. The zero value of a Decompressor is
