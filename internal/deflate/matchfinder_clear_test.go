@@ -329,3 +329,33 @@ func BenchmarkSparseClear(b *testing.B) {
 		})
 	}
 }
+
+// The sparse reset is used exactly up to each matchfinder's limit: a run
+// over an input of the limit's size leaves the tables marked clean, one
+// over a byte more does not (the limits only trade speed, so the tests
+// above would not notice a moved one).
+func TestSparseClearLimits(t *testing.T) {
+	for _, tc := range []struct {
+		level int
+		max   int
+	}{{1, htSparseClearMax}, {2, hcSparseClearMax}, {6, hcSparseClearMax}, {9, hcSparseClearMax}, {10, btSparseClearMax}} {
+		for _, n := range []int{tc.max - 1, tc.max, tc.max + 1} {
+			c := mustCompressor(t, tc.level)
+			in := jsonLikeInput(1, n)
+			c.Compress(make([]byte, c.CompressBound(n)), in)
+			var clean bool
+			switch {
+			case c.pf != nil:
+				clean = c.pf.mfClean
+			case c.pg != nil:
+				clean = c.pg.mfClean
+			default:
+				clean = c.pnState.mfClean
+			}
+			if clean != (n <= tc.max) {
+				t.Errorf("level %d, %d bytes: clean %v, want %v", tc.level, n, clean, n <= tc.max)
+			}
+			checkSparseClean(t, c, fmt.Sprintf("level %d, %d bytes", tc.level, n))
+		}
+	}
+}

@@ -52,12 +52,14 @@ import "encoding/binary"
 // init a fill of the whole tables (on an AMD EPYC 9454P: ht 2.2 us, hc
 // 3.4 us, bt 6.8 us, plus the cache lines it evicts); the limits are the
 // measured break-even points of whole compressions (BenchmarkSparseClear
-// and gzip's BenchmarkCorpusBuckets). Keeping them below
-// MATCHFINDER_WINDOW_SIZE is a safety margin, not needed for exactness: a
-// slide only rebases entries in buckets the reset covers anyway.
+// and gzip's BenchmarkCorpusBuckets; hc's on levels 2..6 over 1-4 KiB
+// OpenRTB JSON, where on 2-4 KiB the full init was 3-8% faster). Keeping
+// them below MATCHFINDER_WINDOW_SIZE is a safety margin, not needed for
+// exactness: a slide only rebases entries in buckets the reset covers
+// anyway.
 const (
 	htSparseClearMax = 4 << 10
-	hcSparseClearMax = 4 << 10
+	hcSparseClearMax = 2560
 	btSparseClearMax = 8 << 10
 )
 
@@ -115,8 +117,28 @@ func (mf *htMatchfinder) clearBuckets(in []byte, ord uint) {
 
 // clearBuckets sets hash3 and hash4 bucket 0 and the hash3 and hash4
 // buckets (hash orders b3, b4) of the bytes at every position p of in
-// (p + 4 <= len(in)) to MATCHFINDER_INITVAL.
+// (p + 4 <= len(in)) to MATCHFINDER_INITVAL. The full orders get a copy of
+// the loop with constant orders: with variable ones the compiler spills
+// and guards the shifts, about 3% of a whole level 2..6 compression of
+// 1-4 KiB of JSON.
 func (mf *hcMatchfinder) clearBuckets(in []byte, b3, b4 uint) {
+	if b3 == hcMatchfinderHash3Order && b4 == hcMatchfinderHash4Order {
+		mf.hash3Tab[0], mf.hash4Tab[0] = matchfinderInitval, matchfinderInitval
+		for ; len(in) >= 8; in = in[4:] {
+			w := binary.LittleEndian.Uint64(in)
+			for k := 0; k < 32; k += 8 {
+				seq := uint32(w >> k)
+				mf.hash3Tab[lzHash(seq&0xFFFFFF, hcMatchfinderHash3Order)] = matchfinderInitval
+				mf.hash4Tab[lzHash(seq, hcMatchfinderHash4Order)] = matchfinderInitval
+			}
+		}
+		for ; len(in) >= 4; in = in[1:] {
+			seq := binary.LittleEndian.Uint32(in)
+			mf.hash3Tab[lzHash(seq&0xFFFFFF, hcMatchfinderHash3Order)] = matchfinderInitval
+			mf.hash4Tab[lzHash(seq, hcMatchfinderHash4Order)] = matchfinderInitval
+		}
+		return
+	}
 	clr := func(seq uint32) {
 		mf.hash3Tab[lzHash(seq&0xFFFFFF, b3)&hcHash3Mask] = matchfinderInitval
 		mf.hash4Tab[lzHash(seq, b4)&hcHash4Mask] = matchfinderInitval
