@@ -64,7 +64,7 @@ func TestHuffmanTableRoundTrip(t *testing.T) {
 // and random data get the output without one.
 func TestHuffmanTableUse(t *testing.T) {
 	h := huffTrain(t, jsonLike)
-	c, plain := mustCompressor(t, 1), fsCompressor(t)
+	c, plain, untuned := mustCompressor(t, 1), fsCompressor(t), mustCompressor(t, 1)
 	c.SetHuffmanTable(h)
 	for _, tc := range []struct {
 		name string
@@ -74,6 +74,7 @@ func TestHuffmanTableUse(t *testing.T) {
 		{"json", jsonLike(1, 4000), true},
 		{"shortest", jsonLike(2, huffMinBlock), true},
 		{"too short", jsonLike(2, huffMinBlock-1), false},
+		{"short", jsonLike(2, 100), false},
 		{"longest", jsonLike(3, smallInputMax), true},
 		{"random", randData(4, 4000), false},
 		{"other", fsWords(5, 4000), false},
@@ -82,7 +83,12 @@ func TestHuffmanTableUse(t *testing.T) {
 		if usesTable(h, got) != tc.want {
 			t.Errorf("%s: table used %v, want %v", tc.name, !tc.want, tc.want)
 		}
-		if !tc.want && !bytes.Equal(got, compressAt(t, plain, tc.in)) {
+		// Below huffMinBlock not even the search changes.
+		ref := plain
+		if len(tc.in) < huffMinBlock {
+			ref = untuned
+		}
+		if !tc.want && !bytes.Equal(got, compressAt(t, ref, tc.in)) {
 			t.Errorf("%s: output differs from the one without a table", tc.name)
 		}
 	}
@@ -316,22 +322,26 @@ func TestAdaptiveHuffmanShortBuffer(t *testing.T) {
 	c := mustCompressor(t, 1)
 	c.SetAdaptiveHuffman(true)
 	for i := range uint64(3 * huffRenewBlocks) { // in all states: table due, in use
+		// Every third input does not suit the table; every fifth has
+		// several blocks.
 		in := jsonLike(i, 4000)
-		type state struct {
-			table      HuffmanTable
-			freqs      deflateFreqs
-			use        bool
-			left, loss int
-			rejected   uint
+		if i%3 == 2 {
+			in = fsWords(i, 4000)
 		}
-		get := func() state {
-			h := c.huff
-			return state{h.table, h.freqs, h.use, h.left, h.loss, h.rejected}
+		if i%5 == 4 {
+			in = fsWords(i, smallInputMax)
 		}
+		get := func() huffLearnt { return c.huff.huffLearnt }
 		before := get()
-		for _, n := range []int{50, 100, 400} {
+		need := len(compressAt(t, sameAdaptive(t, c), in))
+		for _, n := range []int{50, 100, 400, need / 2, need - 1} {
 			if c.Compress(make([]byte, n), in) != 0 {
-				t.Fatal("it fitted")
+				// One byte less than the table's output can fit with
+				// the block's own codes.
+				if n == need-1 {
+					continue
+				}
+				t.Fatalf("input %d: %d of %d bytes fitted", i, n, need)
 			}
 			if get() != before {
 				t.Fatalf("input %d: a dst of %d bytes changed the state", i, n)
@@ -339,6 +349,14 @@ func TestAdaptiveHuffmanShortBuffer(t *testing.T) {
 		}
 		compressAt(t, c, in)
 	}
+}
+
+// sameAdaptive returns a compressor with the adaptive state of c.
+func sameAdaptive(t *testing.T, c *Compressor) *Compressor {
+	d := mustCompressor(t, 1)
+	d.SetAdaptiveHuffman(true)
+	*d.huff = *c.huff
+	return d
 }
 
 // One symbol with nearly all the weight, for as long as the sums take to

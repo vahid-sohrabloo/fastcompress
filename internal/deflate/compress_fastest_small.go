@@ -93,7 +93,7 @@ func fsValid(s int, rel uint32) bool {
 // bytes with more to follow is left to the search its next chunks get (they
 // have history), so that a long stream is compressed in one way.
 func (c *Compressor) useFastestSmall(n int) bool {
-	return (c.smallInput || c.huff != nil && n <= smallInputMax) && n <= fsMaxInput && n >= fsMinInput && c.histLen == 0 && !c.skipIncompressible &&
+	return (c.smallInput || c.huff != nil && n >= huffMinBlock && n <= smallInputMax) && n <= fsMaxInput && n >= fsMinInput && c.histLen == 0 && !c.skipIncompressible &&
 		(n <= smallInputMax || !c.nonFinal)
 }
 
