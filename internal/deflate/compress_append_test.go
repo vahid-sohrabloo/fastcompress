@@ -102,9 +102,10 @@ func TestAppendCompressMemory(t *testing.T) {
 		if limit := max(2*len(got), len(in)/appendStartDiv) * 5 / 4; cap(got) > limit {
 			t.Errorf("%s: %d bytes in a capacity of %d, want at most %d", f.name, len(got), cap(got), limit)
 		}
-		// Exactly the space the output needs is enough.
+		// Exactly the space the output needs is enough. (The same dst every
+		// call: one grown in the uncounted first run would hide a growth.)
 		dst := make([]byte, 0, len(got))
-		if n := testing.AllocsPerRun(3, func() { dst = f.app(c, dst[:0], in) }); n != 0 {
+		if n := testing.AllocsPerRun(3, func() { f.app(c, dst, in) }); n != 0 {
 			t.Errorf("%s: %v allocations with room for the output", f.name, n)
 		}
 	}
