@@ -51,6 +51,28 @@ func (c *Compressor) CompressGzip(dst, src []byte) int {
 		return 0
 	}
 
+	c.putGzipHeader(dst)
+
+	// Compressed data
+	deflateSize := c.Compress(dst[gzipMinHeaderSize:len(dst)-gzipFooterSize], src)
+	if deflateSize == 0 {
+		return 0
+	}
+	outNext := gzipMinHeaderSize + deflateSize
+
+	// CRC32
+	binary.LittleEndian.PutUint32(dst[outNext:], crc32.ChecksumIEEE(src))
+	outNext += 4
+
+	// ISIZE
+	binary.LittleEndian.PutUint32(dst[outNext:], uint32(len(src)))
+	outNext += 4
+
+	return outNext
+}
+
+// putGzipHeader writes the gzipMinHeaderSize header bytes to dst.
+func (c *Compressor) putGzipHeader(dst []byte) {
 	// ID1
 	dst[0] = gzipID1
 	// ID2
@@ -72,23 +94,6 @@ func (c *Compressor) CompressGzip(dst, src []byte) int {
 	dst[8] = xfl
 	// OS
 	dst[9] = gzipOSUnknown
-
-	// Compressed data
-	deflateSize := c.Compress(dst[gzipMinHeaderSize:len(dst)-gzipFooterSize], src)
-	if deflateSize == 0 {
-		return 0
-	}
-	outNext := gzipMinHeaderSize + deflateSize
-
-	// CRC32
-	binary.LittleEndian.PutUint32(dst[outNext:], crc32.ChecksumIEEE(src))
-	outNext += 4
-
-	// ISIZE
-	binary.LittleEndian.PutUint32(dst[outNext:], uint32(len(src)))
-	outNext += 4
-
-	return outNext
 }
 
 // GzipCompressBound returns an upper bound on the CompressGzip size of any

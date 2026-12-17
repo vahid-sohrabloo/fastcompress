@@ -142,7 +142,8 @@ func (c *Compressor) finishBlock(os *outputBitstream, block []byte, sequences []
 // match length 0), and outputs it. c.freqs and c.codes must already be set
 // from those literals, matches and the end-of-block symbol. If the block
 // does not fit in the rest of os.out, nothing is written and os.overflow
-// is set (the only place it is set).
+// is set, or os.out is grown if it may be (compress_append.go). Only this
+// and writeStoredRange (incompressible.go) check the space.
 //
 // Preconditions as in C: 1 <= len(block) <= MAX_BLOCK_LENGTH (C asserts
 // len(block) >= MIN_BLOCK_LENGTH for non-final blocks; the output does not
@@ -224,9 +225,12 @@ func (c *Compressor) flushBlock(os *outputBitstream, block []byte, sequences []d
 	bestCost := min(dynamicCost, min(staticCost, uncompressedCost))
 
 	// If the block isn't going to fit, then stop early.
-	if int64((bitcount+bestCost+7)/8) > int64(len(w.out)-w.next) {
-		os.overflow = true
-		return
+	if need := int64((bitcount + bestCost + 7) / 8); need > int64(len(w.out)-w.next) {
+		if w.growMax == 0 {
+			os.overflow = true
+			return
+		}
+		w.grow(int(need)) // not in C (compress_append.go)
 	}
 	// Else, now we know that the block fits, so no further bounds checks
 	// on the output buffer are required until the next block.

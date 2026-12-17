@@ -39,7 +39,8 @@ func fsInputs() [][]byte {
 		ins = append(ins, kinds(uint64(n), n)...)
 	}
 	for i, n := range []int{1000, 1500, 2048, 3000, 4096, 7000, 15000, 32767, 32768, 32769, 40000, 65535,
-		smallInputMax, smallInputMax + 1, 100000} {
+		smallInputMax, smallInputMax + 1, 100000, fsSegmentLength + minBlockLength - 1,
+		fsSegmentLength + minBlockLength, 2*fsSegmentLength + minBlockLength, 500000} {
 		ins = append(ins, kinds(uint64(1000+i), n)...)
 	}
 	return ins
@@ -71,7 +72,7 @@ func TestFastestSmallRoundTrip(t *testing.T) {
 		for i, in := range fsInputs() {
 			var got []byte
 			used := usedSmall(c, func() { got = compressAt(t, c, in) })
-			if want := len(in) > c.maxPassthroughSize && len(in) <= smallInputMax; used != want {
+			if want := len(in) > c.maxPassthroughSize; used != want {
 				t.Fatalf("case %d (%d bytes): small-input search used %v, want %v", i, len(in), used, want)
 			}
 			if err := checkDecode(t, got, in); err != nil {
@@ -87,10 +88,10 @@ func TestFastestSmallRoundTrip(t *testing.T) {
 }
 
 // The inputs it does not apply to keep the level 1 path: with a history,
-// with SetSkipIncompressible, larger than smallInputMax, with the tuning
+// with SetSkipIncompressible, larger than fsMaxInput, with the tuning
 // off (whose output is libdeflate's), and at other levels. A first
-// CompressChunk without history takes it, final or not, with Compress's
-// output when final.
+// CompressChunk without history takes it, final or (up to smallInputMax)
+// not, with Compress's output when final.
 func TestFastestSmallRouting(t *testing.T) {
 	in := jsonLike(5, 3000)
 	c := fsCompressor(t)
@@ -119,6 +120,15 @@ func TestFastestSmallRouting(t *testing.T) {
 			t.Fatalf("non-final CompressChunk: block %d of %d is final", i, len(bs))
 		}
 	}
+	// Above smallInputMax only a final chunk takes it.
+	big := jsonLike(6, smallInputMax+1)
+	bigDst := make([]byte, c.CompressChunkBound(len(big)))
+	if usedSmall(c, func() { c.CompressChunk(bigDst, nil, big, false) }) {
+		t.Fatal("non-final CompressChunk above smallInputMax: small-input search used")
+	}
+	if !usedSmall(c, func() { c.CompressChunk(bigDst, nil, big, true) }) {
+		t.Fatal("final CompressChunk above smallInputMax: small-input search not used")
+	}
 	if usedSmall(c, func() { c.CompressChunk(dst, in[:1000], in[1000:], true) }) {
 		t.Fatal("CompressChunk with history: small-input search used")
 	}
@@ -127,8 +137,8 @@ func TestFastestSmallRouting(t *testing.T) {
 		t.Fatal("SetSkipIncompressible: small-input search used")
 	}
 	c.SetSkipIncompressible(false)
-	if usedSmall(c, func() { compressAt(t, c, jsonLike(6, smallInputMax+1)) }) {
-		t.Fatal("input larger than smallInputMax: small-input search used")
+	if !c.useFastestSmall(fsMaxInput) || c.useFastestSmall(fsMaxInput+1) {
+		t.Fatal("the small-input search does not end at fsMaxInput")
 	}
 	c.SetSmallInputTuning(false)
 	if usedSmall(c, func() { compressAt(t, c, in) }) {
@@ -158,9 +168,9 @@ func TestFastestSmallRouting(t *testing.T) {
 	}
 }
 
-// The base wraps: past fsBaseMax the table is emptied and the base starts
-// again at fsBaseMin. A first call at fsBaseMin left entries for the
-// positions of an input; after the reset another input must not see them
+// The base wraps: when an input would take it past fsBaseMax the table is
+// emptied and the base starts again at fsBaseMin. A first call at fsBaseMin
+// left entries for the positions of an input; after the reset another input must not see them
 // (an entry of the earlier input for a position before the current one
 // would be taken as a candidate), so its output is a fresh compressor's.
 func TestFastestSmallBaseReset(t *testing.T) {
@@ -169,11 +179,9 @@ func TestFastestSmallBaseReset(t *testing.T) {
 	want := compressAt(t, fsCompressor(t), in)
 	compressAt(t, c, jsonLike(8, 2000)) // (positions mostly before those of the same bytes in in)
 	c.pf.fsBase = fsBaseMax - 30000
-	other := randData(10, 20000)
-	compressAt(t, c, other)
-	compressAt(t, c, other)
-	if c.pf.fsBase <= fsBaseMax {
-		t.Fatalf("base %d: the next call does not reset", c.pf.fsBase)
+	compressAt(t, c, randData(10, 30000))
+	if c.pf.fsBase != fsBaseMax {
+		t.Fatalf("base %d after an input that just fits, want %d", c.pf.fsBase, uint32(fsBaseMax))
 	}
 	if got := compressAt(t, c, in); !bytes.Equal(got, want) {
 		t.Fatal("after the reset: output differs from a fresh compressor's")
@@ -187,7 +195,7 @@ func TestFastestSmallBaseReset(t *testing.T) {
 	for i := range c.pf.fsTab {
 		c.pf.fsTab[i] = stale
 	}
-	c.pf.fsBase = fsBaseMax + 1
+	c.pf.fsBase = fsBaseMax - uint32(len(in)) + 1
 	compressAt(t, c, in)
 	if i := slices.Index(c.pf.fsTab[:], stale); i >= 0 {
 		t.Fatalf("entry %d kept across the reset", i)
@@ -288,4 +296,138 @@ func TestFastestSmallStoreFullAtEnd(t *testing.T) {
 		return
 	}
 	t.Fatal("no input found whose sequence store fills at its end")
+}
+
+// Blocks above 64 KiB: without matches a block ends at exactly
+// fsSegmentLength bytes, with matches at most one match later; the
+// last takes a rest of less than minBlockLength more. Only a block of a full
+// sequence store, or the one after it (up to the segment's end), is shorter.
+func TestFastestSmallBlocks(t *testing.T) {
+	const soft = fsSegmentLength
+	c := fsCompressor(t)
+	for _, n := range []int{soft + minBlockLength - 1, soft + minBlockLength, 3*soft + 100, 3*soft + minBlockLength} {
+		// Literals only, which still compress: 64 byte values.
+		lits := randData(21, n)
+		for i := range lits {
+			lits[i] &= 63
+		}
+		for k, in := range [][]byte{lits, jsonLike(22, n), make([]byte, n), fsWords(23, n)} {
+			full := compressAt(t, c, in)
+			if err := checkDecode(t, full, in); err != nil {
+				t.Fatalf("kind %d, %d bytes: %v", k, n, err)
+			}
+			bs, err := walkBlocks(full)
+			if err != nil {
+				t.Fatal(err)
+			}
+			rest := n
+			for i, b := range bs {
+				last := i == len(bs)-1
+				if b.final != last || b.ulen == 0 {
+					t.Fatalf("kind %d, %d bytes: block %d of %d: %+v", k, n, i, len(bs), b)
+				}
+				short := b.ulen < soft && b.nmatch != fastSeqStoreLength && (i == 0 || bs[i-1].nmatch != fastSeqStoreLength)
+				if !last && (short || b.ulen >= soft+deflateMaxMatchLen+2) || last && b.ulen >= soft+minBlockLength {
+					t.Fatalf("kind %d, %d bytes: block %d of %d has %d bytes", k, n, i, len(bs), b.ulen)
+				}
+				rest -= b.ulen
+			}
+			if rest != 0 {
+				t.Fatalf("kind %d, %d bytes: blocks cover %d", k, n, n-rest)
+			}
+			// Too small a buffer gives 0 at any of the blocks.
+			for _, m := range []int{len(full) / 3, len(full) * 2 / 3, len(full) - 1} {
+				if got := c.Compress(make([]byte, m), in); got != 0 {
+					t.Fatalf("kind %d, %d bytes, dst %d: Compress returned %d, want 0", k, n, m, got)
+				}
+			}
+		}
+	}
+}
+
+// More literals in a row than a sequence's literal count holds (2^23-1):
+// the length limit ends their blocks long before.
+func TestFastestSmallLongLiterals(t *testing.T) {
+	c := fsCompressor(t)
+	in := randData(31, 1<<23+200000)
+	for i := range in {
+		in[i] &= 63
+	}
+	if err := checkDecode(t, compressAt(t, c, in), in); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// A block that a full sequence store ends at or past the end of a segment:
+// the segment adds no (empty) block of its own. Zeros before words
+// with a match about every 15 bytes move the end of such a block over the
+// segment's end.
+func TestFastestSmallStoreFullAtSegmentEnd(t *testing.T) {
+	c := fsCompressor(t)
+	hits := 0
+	for seed := range uint64(3) {
+		r := rand.New(rand.NewPCG(seed, 17))
+		var dict [64][12]byte
+		for i := range dict {
+			for j := range dict[i] {
+				dict[i][j] = byte(r.Uint32())
+			}
+		}
+		var words []byte
+		for len(words) < 2*fsSegmentLength {
+			words = append(words, dict[r.IntN(len(dict))][:]...)
+			words = append(words, byte(r.Uint32()), byte(r.Uint32()), byte(r.Uint32()))
+		}
+		// fullEnd returns the end of the last block of a full store that
+		// begins in the first segment.
+		fullEnd := func(in []byte) int {
+			full := compressAt(t, c, in)
+			bs, err := walkBlocks(full)
+			if err != nil {
+				t.Fatal(err)
+			}
+			pos, end := 0, 0
+			for i, b := range bs {
+				if b.ulen == 0 {
+					t.Fatalf("seed %d, %d bytes: block %d of %d is empty", seed, len(in), i, len(bs))
+				}
+				if pos < fsSegmentLength && b.nmatch == fastSeqStoreLength {
+					end = pos + b.ulen
+				}
+				pos += b.ulen
+			}
+			if end >= fsSegmentLength {
+				if err := checkDecode(t, full, in); err != nil {
+					t.Fatal(err)
+				}
+			}
+			return end
+		}
+		end := fullEnd(words)
+		if end == 0 || end > fsSegmentLength {
+			continue
+		}
+		pad := make([]byte, fsSegmentLength)
+		// The zeros take some matches too, so find the n that brings the
+		// block's end near the segment's end step by step, then try those
+		// around it.
+		n := fsSegmentLength - end
+		for range 5 {
+			if e := fullEnd(append(pad[:n:n], words...)); e != 0 {
+				n += fsSegmentLength - e
+			} else {
+				n -= 300 // (the segment ended before the store was full)
+			}
+			n = max(n, 0)
+		}
+		near := n
+		for n := max(near-30, 0); n < near+30; n++ {
+			if fullEnd(append(pad[:n:n], words...)) >= fsSegmentLength {
+				hits++
+			}
+		}
+	}
+	if hits == 0 {
+		t.Fatal("no block of a full sequence store ended at or past a segment's end")
+	}
 }

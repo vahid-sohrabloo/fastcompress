@@ -108,9 +108,11 @@ func (z *Writer) SkipIncompressible() bool { return z.fw.SkipIncompressible() }
 
 // SetSmallInputTuning turns the small-input tuning of the Writer's
 // compressor on or off (off by default; see Compressor.SetSmallInputTuning).
-// It applies to chunks of at most 64 KiB (history included) compressed
-// after the call, so in practice to streams of at most 64 KiB, and is kept
-// across Reset.
+// It applies to data compressed after the call, in practice to streams of at
+// most 64 KiB, and at level 1 also to those of up to 1 MiB without a
+// dictionary and without Flush. Longer streams are unaffected, except for
+// what is written before a Flush within the first 64 KiB. It is kept across
+// Reset.
 func (z *Writer) SetSmallInputTuning(on bool) { z.fw.SetSmallInputTuning(on) }
 
 // SmallInputTuning reports whether the small-input tuning is on

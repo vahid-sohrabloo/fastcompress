@@ -267,16 +267,27 @@ func (c *Compressor) Compress(dst, src []byte) int {
 	os := &c.os
 	os.init(dst)
 
+	n := 0
+	if c.run(src) {
+		n = os.next
+	}
+	os.out = nil
+	return n
+}
+
+// run compresses src into c.os, which is set up, up to the final byte, and
+// reports whether it fitted: the second part of libdeflate_deflate_compress.
+func (c *Compressor) run(src []byte) bool {
+	os := &c.os
 	// Call the actual compression function. The capacity is clamped so that
 	// the matchfinders' bounded loads (loadLE32) cannot read past src.
 	c.resetSkip() // not in C (SetSkipIncompressible)
 	c.impl(c, src[:len(src):len(src)], os)
 	c.clearMatchfinder(src) // not in C (matchfinder_clear.go)
 
-	// Return 0 if the output buffer is too small.
+	// Fail if the output buffer is too small.
 	if os.overflow {
-		os.out = nil
-		return 0
+		return false
 	}
 
 	// Write the final byte if needed. This can't overflow the output
@@ -286,10 +297,7 @@ func (c *Compressor) Compress(dst, src []byte) int {
 		os.out[os.next] = byte(os.bitbuf)
 		os.next++
 	}
-
-	// Return the compressed size in bytes.
-	os.out = nil
-	return os.next
+	return true
 }
 
 // CompressBound returns an upper bound on the compressed size of any input

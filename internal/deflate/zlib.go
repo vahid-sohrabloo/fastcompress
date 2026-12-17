@@ -41,6 +41,24 @@ func (c *Compressor) CompressZlib(dst, src []byte) int {
 		return 0
 	}
 
+	c.putZlibHeader(dst)
+
+	// Compressed data
+	deflateSize := c.Compress(dst[zlibMinHeaderSize:len(dst)-zlibFooterSize], src)
+	if deflateSize == 0 {
+		return 0
+	}
+	outNext := zlibMinHeaderSize + deflateSize
+
+	// ADLER32
+	binary.BigEndian.PutUint32(dst[outNext:], adler32.Checksum(src))
+	outNext += 4
+
+	return outNext
+}
+
+// putZlibHeader writes the zlibMinHeaderSize header bytes to dst.
+func (c *Compressor) putZlibHeader(dst []byte) {
 	// 2 byte header: CMF and FLG
 	hdr := uint16((zlibCMDeflate << 8) | (zlibCINFO32KWindow << 12))
 	var levelHint uint16
@@ -58,19 +76,6 @@ func (c *Compressor) CompressZlib(dst, src []byte) int {
 	hdr |= 31 - (hdr % 31)
 
 	binary.BigEndian.PutUint16(dst[0:2], hdr)
-
-	// Compressed data
-	deflateSize := c.Compress(dst[zlibMinHeaderSize:len(dst)-zlibFooterSize], src)
-	if deflateSize == 0 {
-		return 0
-	}
-	outNext := zlibMinHeaderSize + deflateSize
-
-	// ADLER32
-	binary.BigEndian.PutUint32(dst[outNext:], adler32.Checksum(src))
-	outNext += 4
-
-	return outNext
 }
 
 // ZlibCompressBound returns an upper bound on the CompressZlib size of any

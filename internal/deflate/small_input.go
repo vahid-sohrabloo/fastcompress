@@ -1,11 +1,12 @@
 // Not a port: the opt-in small-input tuning (SetSmallInputTuning), for
 // workloads of many small payloads (a few KiB of JSON per call). With it on,
-// levels 1..4 compress an input of at most smallInputMax (64 KiB) bytes
-// differently from libdeflate:
+// levels 1..4 compress an input of at most smallInputMax (64 KiB) bytes, and
+// level 1 most larger ones, differently from libdeflate:
 //
 //   - Level 1, on an input compressed without history (Compress, or the
 //     first CompressChunk of a stream without a dictionary) and without
-//     SetSkipIncompressible: a different, faster search
+//     SetSkipIncompressible, also above 64 KiB (up to fsMaxInput) unless
+//     more chunks follow: a different, faster search
 //     (compress_fastest_small.go), about 1.2-1.9x as fast as level 1
 //     without the tuning on 1-64 KiB JSON for 2-5.5% more output. Its
 //     table (64 KiB) is allocated when the tuning is first turned on.
@@ -36,7 +37,11 @@
 // few tenths of a percent of libdeflate's size at the same level (smaller
 // at level 3 on the JSON corpus of the benchmarks up to 16 KiB, the same at
 // 16-64 KiB); at level 1 see above.
-// Larger inputs, levels 0 and 5..12 and HuffmanOnly are unaffected.
+// Larger inputs at levels 2..4, levels 0 and 5..12 and HuffmanOnly are
+// unaffected. A larger input at level 1 takes the same search, with 10-17%
+// more output on JSON than without the tuning; with history, with
+// SetSkipIncompressible or as the first of several chunks it is compressed
+// as without the tuning.
 //
 // Above 32 KiB (history included) the window slides during the run, as
 // in libdeflate: the tables keep their size and layout, so a slide rebases
@@ -62,7 +67,7 @@ import (
 
 const (
 	// The largest input (CompressChunk: history included) that gets the
-	// tuning.
+	// tuning (but for level 1's own search: fsMaxInput).
 	smallInputMax = 64 << 10
 	// The smallest order used (hash4; hash3 is one less).
 	smallMinOrder = 11
@@ -83,9 +88,10 @@ var (
 )
 
 // SetSmallInputTuning turns the small-input tuning on or off (it is off in
-// a new Compressor). With it on, levels 1..4 compress inputs of at most
-// 64 KiB (smallInputMax) faster, as described above; the output then
-// differs from libdeflate's. Other levels and larger inputs are unaffected.
+// a new Compressor). With it on, levels 2..4 compress inputs of at most
+// 64 KiB (smallInputMax), and level 1 of any size, faster, as described
+// above; the output then differs from libdeflate's. Other inputs and levels
+// are unaffected.
 // At level 1 the first call with on allocates the 64 KiB table of the
 // small-input search; it is kept when the tuning is turned off.
 func (c *Compressor) SetSmallInputTuning(on bool) {

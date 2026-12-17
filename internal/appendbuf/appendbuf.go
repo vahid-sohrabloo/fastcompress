@@ -5,7 +5,6 @@ package appendbuf
 
 import (
 	"math"
-	"slices"
 
 	"github.com/vahid-sohrabloo/fastcompress/internal/deflate"
 )
@@ -48,17 +47,6 @@ const (
 	Zlib
 )
 
-// compress calls the compress method of c for f.
-func compress(c *deflate.Compressor, f Format, dst, src []byte) int {
-	switch f {
-	case Gzip:
-		return c.CompressGzip(dst, src)
-	case Zlib:
-		return c.CompressZlib(dst, src)
-	}
-	return c.Compress(dst, src)
-}
-
 // decompressEx calls the DecompressEx method of d for f.
 func decompressEx(d *deflate.Decompressor, f Format, dst, src []byte) (nIn, nOut int, err error) {
 	switch f {
@@ -70,15 +58,16 @@ func decompressEx(d *deflate.Decompressor, f Format, dst, src []byte) (nIn, nOut
 	return d.DecompressEx(dst, src)
 }
 
-// Compress appends the compressed form of src in format f to dst: it makes
-// room for bound bytes after len(dst) (growing dst only if its capacity is
-// too small), compresses into that room and returns dst extended by the
-// compressed size. bound must be the CompressBound of f for len(src), so
-// compressing never fails.
-func Compress(c *deflate.Compressor, f Format, dst, src []byte, bound int) []byte {
-	dst = slices.Grow(dst, bound)
-	n := compress(c, f, dst[len(dst):len(dst)+bound], src)
-	return dst[:len(dst)+n]
+// Compress appends the compressed form of src in format f to dst, growing
+// dst as needed.
+func Compress(c *deflate.Compressor, f Format, dst, src []byte) []byte {
+	switch f {
+	case Gzip:
+		return c.AppendCompressGzip(dst, src)
+	case Zlib:
+		return c.AppendCompressZlib(dst, src)
+	}
+	return c.AppendCompress(dst, src)
 }
 
 // Decompress decodes the format f data at the start of src into the spare

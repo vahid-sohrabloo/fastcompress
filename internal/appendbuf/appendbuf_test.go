@@ -102,14 +102,14 @@ func TestCompress(t *testing.T) {
 				t.Fatalf("format %d, %s: wrong output", f, name)
 			}
 		}
-		if got := Compress(c, f, nil, data, b); !bytes.Equal(got, want) {
+		if got := Compress(c, f, nil, data); !bytes.Equal(got, want) {
 			t.Fatalf("format %d, nil dst: wrong output", f)
 		}
-		check("prefix", Compress(c, f, withPrefix(), data, b))
+		check("prefix", Compress(c, f, withPrefix(), data))
 		// Exactly bound bytes of spare capacity: no reallocation.
 		buf := make([]byte, len(prefix), len(prefix)+b)
 		copy(buf, prefix)
-		got := Compress(c, f, buf, data, b)
+		got := Compress(c, f, buf, data)
 		check("capacity", got)
 		if &got[0] != &buf[0] {
 			t.Fatalf("format %d: dst with capacity was reallocated", f)
@@ -117,7 +117,7 @@ func TestCompress(t *testing.T) {
 		// One byte short: grows, the prefix is copied.
 		buf = make([]byte, len(prefix), len(prefix)+b-1)
 		copy(buf, prefix)
-		got = Compress(c, f, buf, data, b)
+		got = Compress(c, f, buf, data)
 		check("one short", got)
 		if &got[0] == &buf[0] || cap(got)-len(prefix) < b {
 			t.Fatalf("format %d: dst one short: not grown to the bound", f)
@@ -126,7 +126,7 @@ func TestCompress(t *testing.T) {
 		empty := direct(t, c, f, nil)
 		p := withPrefix()
 		p = p[:len(p):len(p)]
-		got = Compress(c, f, p, nil, bound(f, 0))
+		got = Compress(c, f, p, nil)
 		if !bytes.Equal(got[len(prefix):], empty) || !bytes.Equal(p, prefix) {
 			t.Fatalf("format %d, empty input: %x, want %x", f, got[len(prefix):], empty)
 		}
@@ -377,7 +377,7 @@ func TestAllocs(t *testing.T) {
 			t.Errorf("format %d: Decompress with capacity allocates %v", f, a)
 		}
 		app := make([]byte, 0, bound(f, len(data)))
-		if a := testing.AllocsPerRun(5, func() { _ = Compress(c, f, app, data, bound(f, len(data))) }); a != 0 {
+		if a := testing.AllocsPerRun(5, func() { _ = Compress(c, f, app, data) }); a != 0 {
 			t.Errorf("format %d: Compress with capacity allocates %v", f, a)
 		}
 	}

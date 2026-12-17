@@ -1,6 +1,6 @@
 // Not a port: the level 1 compressor of the small-input tuning
-// (SetSmallInputTuning, small_input.go) for inputs of at most smallInputMax
-// (64 KiB) bytes, compressed without history and without
+// (SetSmallInputTuning, small_input.go) for inputs of at most fsMaxInput
+// (1 GiB) bytes, compressed without history and without
 // SetSkipIncompressible. It is a faster, simpler search than libdeflate's
 // level 1, in the style of klauspost/compress's fast flate levels:
 //
@@ -22,10 +22,13 @@
 //     not on the earlier calls.
 //
 // The literals and matches go into the sequences of level 1 and the blocks
-// out through finishBlock, as at level 1 (a block ends when the sequence
-// store is full, else at the end of the input). On 1-64 KiB JSON this is
-// about 1.2-1.9x as fast as level 1 without the tuning, for 2-5.5% more
-// output (see SetSmallInputTuning).
+// out through finishBlock, as at level 1: a block ends when the sequence
+// store is full and at the end of each segment of about fsSegmentLength
+// bytes, so an input of up to 64 KiB is one block unless the store fills.
+// (A block cut short by the end of a segment follows one of a full store, of
+// at least 32 KiB, so CompressBound's count of the blocks holds.) On
+// 1-64 KiB JSON this is about 1.2-1.9x as fast as level 1 without the
+// tuning, for 2-5.5% more output (see SetSmallInputTuning).
 
 package deflate
 
@@ -46,10 +49,27 @@ const (
 	fsMinInput = 2 * fsInputMargin
 	// The first base, and the largest before the table is emptied: an
 	// entry of an earlier call, or a zero entry, then always maps to a
-	// position past an input of at most smallInputMax bytes.
+	// position past the input (fsValid).
 	fsBaseMin = smallInputMax
 	fsBaseMax = 1<<32 - 4*smallInputMax
+	// The largest input searched: it fits between the two bases, and its
+	// positions in an int32.
+	fsMaxInput = 1 << 30
+	// The segment length, so the soft maximum block length (libdeflate's
+	// level 1 has 65535). On JSON of 72 KiB to 1 MiB 128 KiB was 3-9%
+	// faster than 64 KiB at the same size, and 300000 no faster.
+	fsSegmentLength = 128 << 10
 )
+
+// fsLimit returns where the segment of an n-byte input that begins at begin
+// stops being searched: n - fsInputMargin if it is the last one, else its
+// end (at least minBlockLength before n).
+func fsLimit(begin, n int) int {
+	if end := chooseMaxBlockEnd(begin, n, fsSegmentLength); end < n {
+		return end
+	}
+	return n - fsInputMargin
+}
 
 // fsHash returns the table index of the 4 bytes in the low bits of u.
 func fsHash(u uint64) uint32 {
@@ -58,18 +78,22 @@ func fsHash(u uint64) uint32 {
 
 // fsValid reports whether rel (a table entry minus the base, wrapped in
 // uint32) is a position before s within the window. An entry of an earlier
-// call (or a zero entry) is below the base, so rel is at least 2^32 -
-// 4*smallInputMax: in uint64 s - rel - 1 then wraps to a large value. (In
-// int on 32-bit platforms rel would be negative, a position before the
-// input, and in uint32 s - rel - 1 would wrap to a small one.)
+// call (or a zero entry) is below the base, and base + len(in) is at most
+// fsBaseMax, so rel is past the input: in uint64 s - rel - 1 then wraps to
+// a large value. (In int on 32-bit platforms rel would be negative, a
+// position before the input, and in uint32 s - rel - 1 would wrap to a
+// small one.)
 func fsValid(s int, rel uint32) bool {
 	return uint64(s)-uint64(rel)-1 < matchfinderWindowSize
 }
 
 // useFastestSmall reports whether deflateCompressFastestSmall compresses
-// an n-byte input (level 1 only).
+// an n-byte input (level 1 only). A first chunk of more than smallInputMax
+// bytes with more to follow is left to the search its next chunks get (they
+// have history), so that a long stream is compressed in one way.
 func (c *Compressor) useFastestSmall(n int) bool {
-	return c.smallInput && n <= smallInputMax && n >= fsMinInput && c.histLen == 0 && !c.skipIncompressible
+	return c.smallInput && n <= fsMaxInput && n >= fsMinInput && c.histLen == 0 && !c.skipIncompressible &&
+		(n <= smallInputMax || !c.nonFinal)
 }
 
 // deflateCompressFastestSmall compresses in (len(in) >= fsMinInput) as
@@ -77,7 +101,7 @@ func (c *Compressor) useFastestSmall(n int) bool {
 func deflateCompressFastestSmall(c *Compressor, in []byte, os *outputBitstream) {
 	pf := c.pf
 	tbl := pf.fsTab
-	if pf.fsBase > fsBaseMax {
+	if uint64(pf.fsBase)+uint64(len(in)) > fsBaseMax {
 		clear(tbl[:])
 		pf.fsBase = fsBaseMin
 	}
@@ -89,105 +113,129 @@ func deflateCompressFastestSmall(c *Compressor, in []byte, os *outputBitstream) 
 	c.beginSequences(&seqs[0])
 	litlen := &c.freqs.litlen
 	blockBegin, nextEmit, s := 0, 0, 0
-	sLimit := len(in) - fsInputMargin
-	cv := loadLE64(in, 0)
-outer:
+	// The input is searched in segments that end at sLimit (constant in the
+	// search loop, which is faster than a limit that follows the blocks).
 	for {
-		// Search for a match at s or s+1, then further on.
-		var t int
+		sLimit := fsLimit(s, len(in))
+		cv := loadLE64(in, s)
+	outer:
 		for {
-			h := fsHash(cv)
-			rel := tbl[h] - base
-			tbl[h] = base + uint32(s)
-			if t = int(rel); fsValid(s, rel) && uint32(cv) == loadLE32(in, t) {
-				break
-			}
-			s1 := s + 1
-			h = fsHash(cv >> 8)
-			rel = tbl[h] - base
-			tbl[h] = base + uint32(s1)
-			if t = int(rel); fsValid(s1, rel) && uint32(cv>>8) == loadLE32(in, t) {
-				s = s1
-				break
-			}
-			s += 2 + (s-nextEmit)>>fsSkipLog
-			if s > sLimit {
-				break outer
-			}
-			cv = loadLE64(in, s)
-		}
-		for {
-			// 4 bytes at s match those at t. Extend the match forwards
-			// (at least 12 bytes remain at s) and backwards.
-			maxLen := uint32(min(deflateMaxMatchLen, len(in)-s))
-			var l uint32
-			if v := loadLE64(in, t+4) ^ loadLE64(in, s+4); v != 0 {
-				l = 4 + uint32(bits.TrailingZeros64(v)>>3)
-			} else {
-				l = lzExtend(in, s, t, 12, maxLen)
-			}
-			for t > 0 && s > nextEmit && l < deflateMaxMatchLen && in[t-1] == in[s-1] {
-				s--
-				t--
-				l++
-			}
-
-			// Output the literals before the match, and the match.
-			lits := in[nextEmit:s]
-			for len(lits) >= 4 {
-				litlen[lits[0]]++
-				litlen[lits[1]]++
-				litlen[lits[2]]++
-				litlen[lits[3]]++
-				lits = lits[4:]
-			}
-			for _, b := range lits {
-				litlen[b]++
-			}
-			offset := uint32(s - t)
-			offsetSlot := deflateGetOffsetSlot(offset)
-			litlen[deflateFirstLenSym+uint32(deflateLengthSlot[l])]++
-			c.freqs.offset[offsetSlot]++
-			sq := &seqs[seq]
-			sq.litrunlenAndLength = uint32(s-nextEmit) | l<<seqLengthShift
-			sq.offset = uint16(offset)
-			sq.offsetSlot = uint16(offsetSlot)
-			seq++
-			seqs[seq].litrunlenAndLength = 0
-			s += int(l)
-			nextEmit = s
-
-			// End the block when the sequence store is full, unless the
-			// input ends here: then the final block below takes the full
-			// store (it has room for the end of the last sequence), not an
-			// empty block after it.
-			if seq >= fastSeqStoreLength && s < len(in) {
-				c.finishBlock(os, in[blockBegin:s], seqs, false)
-				if os.overflow {
-					return
+			// Search for a match at s or s+1, then further on.
+			var t int
+			for {
+				h := fsHash(cv)
+				rel := tbl[h] - base
+				tbl[h] = base + uint32(s)
+				if t = int(rel); fsValid(s, rel) && uint32(cv) == loadLE32(in, t) {
+					break
 				}
-				blockBegin, seq = s, 0
-				c.beginSequences(&seqs[0])
-			}
-			if s >= sLimit {
-				break outer
-			}
-
-			// Insert the last two positions of the match, and look for a
-			// match at s.
-			x := loadLE64(in, s-2)
-			tbl[fsHash(x)] = base + uint32(s-2)
-			tbl[fsHash(x>>8)] = base + uint32(s-1)
-			cv = x >> 16
-			h := fsHash(cv)
-			rel := tbl[h] - base
-			tbl[h] = base + uint32(s)
-			if t = int(rel); !fsValid(s, rel) || uint32(cv) != loadLE32(in, t) {
-				s++
+				s1 := s + 1
+				h = fsHash(cv >> 8)
+				rel = tbl[h] - base
+				tbl[h] = base + uint32(s1)
+				if t = int(rel); fsValid(s1, rel) && uint32(cv>>8) == loadLE32(in, t) {
+					s = s1
+					break
+				}
+				s += 2 + (s-nextEmit)>>fsSkipLog
+				if s > sLimit {
+					break outer
+				}
 				cv = loadLE64(in, s)
-				break
+			}
+			for {
+				// 4 bytes at s match those at t. Extend the match forwards
+				// (at least 12 bytes remain at s) and backwards.
+				maxLen := uint32(min(deflateMaxMatchLen, len(in)-s))
+				var l uint32
+				if v := loadLE64(in, t+4) ^ loadLE64(in, s+4); v != 0 {
+					l = 4 + uint32(bits.TrailingZeros64(v)>>3)
+				} else {
+					l = lzExtend(in, s, t, 12, maxLen)
+				}
+				for t > 0 && s > nextEmit && l < deflateMaxMatchLen && in[t-1] == in[s-1] {
+					s--
+					t--
+					l++
+				}
+
+				// Output the literals before the match, and the match.
+				lits := in[nextEmit:s]
+				for len(lits) >= 4 {
+					litlen[lits[0]]++
+					litlen[lits[1]]++
+					litlen[lits[2]]++
+					litlen[lits[3]]++
+					lits = lits[4:]
+				}
+				for _, b := range lits {
+					litlen[b]++
+				}
+				offset := uint32(s - t)
+				offsetSlot := deflateGetOffsetSlot(offset)
+				litlen[deflateFirstLenSym+uint32(deflateLengthSlot[l])]++
+				c.freqs.offset[offsetSlot]++
+				sq := &seqs[seq]
+				sq.litrunlenAndLength = uint32(s-nextEmit) | l<<seqLengthShift
+				sq.offset = uint16(offset)
+				sq.offsetSlot = uint16(offsetSlot)
+				seq++
+				seqs[seq].litrunlenAndLength = 0
+				s += int(l)
+				nextEmit = s
+
+				// End the block when the sequence store is full, unless the
+				// input ends here: then the final block below takes the full
+				// store (it has room for the end of the last sequence), not an
+				// empty block after it.
+				if seq >= fastSeqStoreLength && s < len(in) {
+					c.finishBlock(os, in[blockBegin:s], seqs, false)
+					if os.overflow {
+						return
+					}
+					blockBegin, seq = s, 0
+					c.beginSequences(&seqs[0])
+				}
+				if s >= sLimit {
+					break outer
+				}
+
+				// Insert the last two positions of the match, and look for a
+				// match at s.
+				x := loadLE64(in, s-2)
+				tbl[fsHash(x)] = base + uint32(s-2)
+				tbl[fsHash(x>>8)] = base + uint32(s-1)
+				cv = x >> 16
+				h := fsHash(cv)
+				rel := tbl[h] - base
+				tbl[h] = base + uint32(s)
+				if t = int(rel); !fsValid(s, rel) || uint32(cv) != loadLE32(in, t) {
+					s++
+					cv = loadLE64(in, s)
+					break
+				}
 			}
 		}
+
+		if sLimit == len(in)-fsInputMargin {
+			break
+		}
+
+		// The end of a segment: end the block there, or after the match
+		// that reaches past it, unless it ended there already (full
+		// sequence store).
+		s = max(sLimit, nextEmit)
+		if s > blockBegin {
+			for _, b := range in[nextEmit:s] {
+				c.chooseLiteral(uint32(b), &seqs[seq])
+			}
+			c.finishBlock(os, in[blockBegin:s], seqs, false)
+			if os.overflow {
+				return
+			}
+			c.beginSequences(&seqs[0])
+		}
+		blockBegin, nextEmit, seq = s, s, 0
 	}
 
 	// The literals after the last match, and the final block.
