@@ -22,6 +22,9 @@
 //     rejected by the window check. The output depends only on the input,
 //     not on the earlier calls.
 //
+// A block with hardly any matches and bytes that look random is stored
+// without counting its symbols and building codes (fsIncompressible).
+//
 // The literals and matches go into the sequences of level 1 and the blocks
 // out through finishBlock, as at level 1: a block ends when the sequence
 // store is full and at the end of each segment of about fsSegmentLength
@@ -60,7 +63,40 @@ const (
 	// level 1 has 65535). On JSON of 72 KiB to 1 MiB 128 KiB was 3-9%
 	// faster than 64 KiB at the same size, and 300000 no faster.
 	fsSegmentLength = 128 << 10
+
+	// A block is stored if its matches cover less than 1/fsStoreMatchedDiv of
+	// it and fsSamplePieces pieces of fsSamplePiece bytes, spread over it,
+	// have the byte histogram of random data: a sum of the squared counts of
+	// at most 1.1 times that expected for different bytes of random data (plus
+	// 1 per byte, for its pair with itself; random data is within 1.1 by more
+	// than 4 standard deviations). Other codes than of 8 bits could then save
+	// at most log2(1.1) = 0.14 bits per byte, 1.7%, if the sample is typical.
+	fsStoreMatchedDiv = 128
+	fsSamplePieces    = 16
+	fsSamplePiece     = 64
+	fsSample          = fsSamplePieces * fsSamplePiece
+	fsSampleMaxSum    = fsSample + fsSample*(fsSample-1)/256*11/10
 )
+
+// fsIncompressible reports whether block, of which matches cover matched
+// bytes, is to be stored as described above.
+func fsIncompressible(block []byte, matched int) bool {
+	if len(block) < fsSample || matched > len(block)/fsStoreMatchedDiv {
+		return false
+	}
+	var counts [256]uint32
+	step := (len(block) - fsSamplePiece) / (fsSamplePieces - 1)
+	for i := range fsSamplePieces {
+		for _, b := range block[i*step:][:fsSamplePiece] {
+			counts[b]++
+		}
+	}
+	sum := uint32(0)
+	for _, n := range counts {
+		sum += n * n
+	}
+	return sum <= fsSampleMaxSum
+}
 
 // fsLimit returns where the segment of an n-byte input that begins at begin
 // stops being searched: n - fsInputMargin if it is the last one, else its
@@ -200,7 +236,7 @@ func deflateCompressFastestSmall(c *Compressor, in []byte, os *outputBitstream) 
 				// store (it has room for the end of the last sequence), not an
 				// empty block after it.
 				if seq >= fastSeqStoreLength && s < len(in) {
-					c.finishFastestSmall(huff, os, in[blockBegin:s], seqs[:seq+1], matched, count, false)
+					c.finishFastestSmall(huff, os, in[blockBegin:s], nil, seqs[:seq+1], matched, count, false)
 					if os.overflow {
 						return
 					}
@@ -238,8 +274,7 @@ func deflateCompressFastestSmall(c *Compressor, in []byte, os *outputBitstream) 
 		// sequence store).
 		s = max(sLimit, nextEmit)
 		if s > blockBegin {
-			c.lastLiterals(in[nextEmit:s], &seqs[seq], count)
-			c.finishFastestSmall(huff, os, in[blockBegin:s], seqs[:seq+1], matched, count, false)
+			c.finishFastestSmall(huff, os, in[blockBegin:s], in[nextEmit:s], seqs[:seq+1], matched, count, false)
 			if os.overflow {
 				return
 			}
@@ -250,6 +285,5 @@ func deflateCompressFastestSmall(c *Compressor, in []byte, os *outputBitstream) 
 	}
 
 	// The literals after the last match, and the final block.
-	c.lastLiterals(in[nextEmit:], &seqs[seq], count)
-	c.finishFastestSmall(huff, os, in[blockBegin:], seqs[:seq+1], matched, count, !c.nonFinal)
+	c.finishFastestSmall(huff, os, in[blockBegin:], in[nextEmit:], seqs[:seq+1], matched, count, !c.nonFinal)
 }

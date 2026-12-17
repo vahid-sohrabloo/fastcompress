@@ -200,23 +200,23 @@ func (h *huffState) useNext() bool {
 	return h != nil && h.use && (!h.adaptive || h.left > 0)
 }
 
-// lastLiterals adds the literals after the last match to seq, and counts them
-// if count is set.
-func (c *Compressor) lastLiterals(lits []byte, seq *deflateSequence, count bool) {
-	seq.litrunlenAndLength += uint32(len(lits))
-	if count {
+// finishFastestSmall outputs a block of deflateCompressFastestSmall: seqs,
+// whose matches cover matched bytes, with the table of h if there is one
+// (h may be nil) and it suits the block, else with codes of its own. lits are
+// the literals after the last match, not in seqs yet; counted is whether
+// c.freqs has the other symbols. A block that looks incompressible is stored.
+func (c *Compressor) finishFastestSmall(h *huffState, os *outputBitstream, block, lits []byte, seqs []deflateSequence,
+	matched int, counted, final bool) {
+	if fsIncompressible(block, matched) {
+		c.writeStoredRange(os, block, final)
+		return
+	}
+	seqs[len(seqs)-1].litrunlenAndLength += uint32(len(lits))
+	if counted {
 		for _, b := range lits {
 			c.freqs.litlen[b]++
 		}
 	}
-}
-
-// finishFastestSmall outputs a block of deflateCompressFastestSmall: seqs,
-// whose matches cover matched bytes, with the table of h if there is one
-// (h may be nil) and it suits the block, else with codes of its own. counted is whether c.freqs has
-// the symbols.
-func (c *Compressor) finishFastestSmall(h *huffState, os *outputBitstream, block []byte, seqs []deflateSequence,
-	matched int, counted, final bool) {
 	if h != nil && (len(block) < huffMinBlock || matched < len(block)/huffMinMatchedDiv) {
 		h = nil
 	}
