@@ -108,16 +108,24 @@ type HuffmanTable struct {
 
 // huffState is the Compressor's state for tables.
 type huffState struct {
+	huffLearnt
+	adaptive bool
+	// huffLearnt at the start of a call that may not fit in dst, restored if
+	// it does not: a call that returns 0 leaves the state as it was.
+	saved huffLearnt
+
+	scratch [huffScratch]byte
+}
+
+// huffLearnt is what huffState learns from the blocks it outputs.
+type huffLearnt struct {
 	table HuffmanTable // a copy of the one set, or the adaptive one
 	use   bool         // whether blocks are coded with table
 
-	adaptive bool
 	freqs    deflateFreqs // decaying sum of the blocks learnt from
 	left     int          // blocks until table is renewed, or made again after a rejection
 	rejected uint         // tables rejected in a row
 	loss     int          // moving average, see huffMaxLoss
-
-	scratch [huffScratch]byte
 }
 
 // build makes t from the symbol counts, using c (whose codes and header
@@ -439,7 +447,7 @@ func TrainHuffmanTable(samples [][]byte) (*HuffmanTable, error) {
 func (c *Compressor) SetHuffmanTable(t *HuffmanTable) {
 	c.huff = nil
 	if t != nil && t.maxLitLen != 0 && c.pf != nil {
-		c.huff = &huffState{table: *t, use: true}
+		c.huff = &huffState{huffLearnt: huffLearnt{table: *t, use: true}}
 		c.allocFastestSmall()
 	}
 }
