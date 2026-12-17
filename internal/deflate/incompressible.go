@@ -659,7 +659,7 @@ func (c *Compressor) writeStoredRange(os *outputBitstream, block []byte, isFinal
 		os.grow(int(need)) // (compress_append.go)
 	}
 	c.writeUncompressedBlocks(os, block, isFinalBlock)
-	if c.skip != nil { // nil: compress_fastest_small.go
+	if c.skip != nil { // may be nil for compress_fastest_small.go
 		c.skip.stats.skipped += len(block)
 	}
 }

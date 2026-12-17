@@ -20,6 +20,9 @@
 //   - the output is larger than 1 + 1/huffSlackDiv times what the table's
 //     training data would have taken for as many literals and matches. The
 //     output is then dropped.
+//
+// A block that looks incompressible (fsIncompressible) is stored before any of
+// this.
 
 package deflate
 

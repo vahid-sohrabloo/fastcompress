@@ -64,18 +64,22 @@ const (
 	// faster than 64 KiB at the same size, and 300000 no faster.
 	fsSegmentLength = 128 << 10
 
-	// A block is stored if its matches cover less than 1/fsStoreMatchedDiv of
+	// A block is stored if its matches cover at most 1/fsStoreMatchedDiv of
 	// it and fsSamplePieces pieces of fsSamplePiece bytes, spread over it,
-	// have the byte histogram of random data: a sum of the squared counts of
-	// at most 1.1 times that expected for different bytes of random data (plus
-	// 1 per byte, for its pair with itself; random data is within 1.1 by more
-	// than 4 standard deviations). Other codes than of 8 bits could then save
-	// at most log2(1.1) = 0.14 bits per byte, 1.7%, if the sample is typical.
+	// have about the byte histogram of random data: at most 1.2 times as many
+	// pairs of equal bytes (random data is within 1.2 by more than 4 standard
+	// deviations). Other codes than of 8 bits could then save at most
+	// log2(1.2) = 0.26 bits per byte, 3.3%, if the sample is typical, and
+	// usually about half of that, less their header. (A sample with fewer
+	// equal pairs than its block lets a few through that lose more.)
 	fsStoreMatchedDiv = 128
 	fsSamplePieces    = 16
-	fsSamplePiece     = 64
+	fsSamplePiece     = 32
 	fsSample          = fsSamplePieces * fsSamplePiece
-	fsSampleMaxSum    = fsSample + fsSample*(fsSample-1)/256*11/10
+	fsSampleMaxPairs  = fsSample * (fsSample - 1) / 2 / 256 * 12 / 10
+	// The same for half of the pieces, which spread more: at most 1.15 times
+	// (95% of random data).
+	fsHalfMaxPairs = fsSample / 2 * (fsSample/2 - 1) / 2 / 256 * 115 / 100
 )
 
 // fsIncompressible reports whether block, of which matches cover matched
@@ -84,18 +88,26 @@ func fsIncompressible(block []byte, matched int) bool {
 	if len(block) < fsSample || matched > len(block)/fsStoreMatchedDiv {
 		return false
 	}
-	var counts [256]uint32
-	step := (len(block) - fsSamplePiece) / (fsSamplePieces - 1)
-	for i := range fsSamplePieces {
-		for _, b := range block[i*step:][:fsSamplePiece] {
-			counts[b]++
+	var counts [256]uint16
+	pairs := uint32(0)
+	// One piece in each of fsSamplePieces equal parts, at a different place
+	// in each (158/256 is about the golden ratio), as pieces at equal
+	// distances could all hit the same field of fixed-size records.
+	part := len(block) / fsSamplePieces
+	// The even pieces first, which are enough if they look random.
+	for first := range 2 {
+		for i := first; i < fsSamplePieces; i += 2 {
+			at := i*part + (part-fsSamplePiece)*(i*158&255)>>8
+			for _, b := range block[at:][:fsSamplePiece] {
+				pairs += uint32(counts[b])
+				counts[b]++
+			}
+		}
+		if first == 0 && pairs <= fsHalfMaxPairs {
+			return true
 		}
 	}
-	sum := uint32(0)
-	for _, n := range counts {
-		sum += n * n
-	}
-	return sum <= fsSampleMaxSum
+	return pairs <= fsSampleMaxPairs
 }
 
 // fsLimit returns where the segment of an n-byte input that begins at begin
