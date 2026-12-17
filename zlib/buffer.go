@@ -134,7 +134,7 @@ func (c *Compressor) SkipIncompressible() bool { return c.c.SkipIncompressible()
 //
 // A block of random-looking bytes with hardly any matches (data that is
 // compressed already) is stored without building Huffman codes for it, about
-// 3-5x as fast for at most 0.1% more output in our tests (random bytes,
+// 2.5-5x as fast for at most 0.1% more output in our tests (random bytes,
 // deflated data, PNG, JPEG).
 //
 // Levels 2..4 use match-finder hash tables sized to the input instead of
