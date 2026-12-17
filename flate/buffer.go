@@ -71,7 +71,8 @@ func CompressBound(n int) int {
 // A Compressor compresses whole buffers to raw DEFLATE (RFC 1951) at one
 // level. Its output is byte-identical to libdeflate v1.26's
 // libdeflate_deflate_compress at the same level (unless
-// SetSkipIncompressible or SetSmallInputTuning is on).
+// SetSkipIncompressible, SetSmallInputTuning, SetHuffmanTable or
+// SetAdaptiveHuffman is on).
 //
 // The zero value is not usable (its methods panic); create Compressors
 // with NewCompressor. A Compressor is not safe for concurrent use; use one

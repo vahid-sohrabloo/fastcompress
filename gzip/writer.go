@@ -62,8 +62,8 @@ func (e *levelError) Unwrap() error { return ErrInvalidLevel }
 // standard library does; set them before. A Writer whose total input is at
 // most 1 MiB, without Flush and with a zero Header except OS 255 (as
 // NewWriter sets it), writes the bytes of Compress (libdeflate's
-// libdeflate_gzip_compress) at the same level (with SetSkipIncompressible
-// and SetSmallInputTuning off, the defaults). XFL is libdeflate's (4 at
+// libdeflate_gzip_compress) at the same level (with the opt-in
+// settings off, the defaults). XFL is libdeflate's (4 at
 // levels 0 and 1, 2 from level 8, else 0; 0 for HuffmanOnly), which differs
 // from the standard library's at level 0 (it writes 0) and level 8 (0).
 //
@@ -110,7 +110,8 @@ func NewWriterLevel(w io.Writer, level int) (*Writer, error) {
 // Reset discards the Writer's state and makes it equivalent to NewWriterLevel
 // with w and the Writer's level: the Header is reset to OS 255 and nothing
 // else, the buffers and compressor are kept, and so are the
-// SetSkipIncompressible and SetSmallInputTuning settings.
+// SetSkipIncompressible,
+// SetSmallInputTuning, SetHuffmanTable and SetAdaptiveHuffman settings.
 func (z *Writer) Reset(w io.Writer) {
 	z.Header = Header{OS: osUnknown}
 	z.w = w
@@ -141,6 +142,17 @@ func (z *Writer) SetSmallInputTuning(on bool) { z.fw.SetSmallInputTuning(on) }
 // SmallInputTuning reports whether the small-input tuning is on
 // (SetSmallInputTuning).
 func (z *Writer) SmallInputTuning() bool { return z.fw.SmallInputTuning() }
+
+// SetHuffmanTable makes the Writer's compressor use the ready-made Huffman
+// codes of t at level 1; nil turns it off (the default). See
+// flate.Compressor.SetHuffmanTable. It is kept across Reset.
+func (z *Writer) SetHuffmanTable(t *flate.HuffmanTable) { z.fw.SetHuffmanTable(t) }
+
+// SetAdaptiveHuffman turns on or off (the default) a Huffman table that the
+// Writer's compressor learns from its recent streams, which the output then
+// depends on. See flate.Compressor.SetAdaptiveHuffman. It is kept across
+// Reset.
+func (z *Writer) SetAdaptiveHuffman(on bool) { z.fw.SetAdaptiveHuffman(on) }
 
 // xfl is libdeflate's XFL for the level (libdeflate_gzip_compress), and 0
 // for HuffmanOnly (as the standard library writes).

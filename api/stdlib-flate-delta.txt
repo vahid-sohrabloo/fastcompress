@@ -23,6 +23,8 @@
 + func (c *Compressor) Compress(dst, src []byte) (n int, err error)
 + func (c *Compressor) CompressBound(n int) int
 + func (c *Compressor) Level() int
++ func (c *Compressor) SetAdaptiveHuffman(on bool)
++ func (c *Compressor) SetHuffmanTable(t *HuffmanTable)
 + func (c *Compressor) SetSkipIncompressible(on bool)
 + func (c *Compressor) SetSmallInputTuning(on bool)
 + func (c *Compressor) SkipIncompressible() bool
@@ -32,9 +34,13 @@
 + func (d *Decompressor) DecompressEx(dst, src []byte) (nIn, nOut int, err error)
 + func (d *Decompressor) MaxOutput() int
 + func (d *Decompressor) SetMaxOutput(n int)
++ func (t *HuffmanTable) MarshalBinary() ([]byte, error)
++ func (t *HuffmanTable) UnmarshalBinary(data []byte) error
 + func (z *Writer) Close() error
 + func (z *Writer) Flush() error
 + func (z *Writer) Reset(w io.Writer)
++ func (z *Writer) SetAdaptiveHuffman(on bool)
++ func (z *Writer) SetHuffmanTable(t *HuffmanTable)
 + func (z *Writer) SetSkipIncompressible(on bool)
 + func (z *Writer) SetSmallInputTuning(on bool)
 + func (z *Writer) SkipIncompressible() bool
@@ -43,12 +49,16 @@
 + func CompressBound(n int) int
 + func NewCompressor(level int) (*Compressor, error)
 + func NewDecompressor() *Decompressor
++ func TrainHuffmanTable(samples [][]byte) (*HuffmanTable, error)
 + type Compressor struct {
 + type Decompressor struct {
++ type HuffmanTable deflate.HuffmanTable
 + var (
 + var ( | ErrBadData = deflate.ErrBadData
++ var ( | ErrBadHuffmanTable = deflate.ErrBadHuffmanTable
 + var ( | ErrInsufficientSpace = deflate.ErrInsufficientSpace
 + var ( | ErrInvalidLevel = deflate.ErrInvalidLevel
++ var ( | ErrNoTrainingData = deflate.ErrNoTrainingData
 + var ( | ErrOutputLimit = fmt.Errorf("deflate: decompressed data exceeds the output limit: %w", ErrInsufficientSpace)
 + var ( | ErrShortBuffer = errors.New("deflate: output buffer too small for the compressed data")
 + var ( | ErrShortOutput = deflate.ErrShortOutput

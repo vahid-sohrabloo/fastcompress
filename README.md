@@ -342,6 +342,44 @@ The whole-buffer API:
 `HuffmanOnly` (-2) is accepted by the streaming `Writer` only; it has no
 libdeflate counterpart, so its output is not compared with libdeflate's.
 
+**Opt-in: ready-made Huffman codes.** For every block the compressor counts
+the symbols and builds Huffman codes, which on a few KiB takes about as long
+as the rest of level 1. Two options of the level 1 `Compressor` and `Writer`
+(all three packages; off by default) reuse codes instead, for inputs of
+512 bytes to 64 KiB:
+
+- `SetHuffmanTable(t)`: codes trained beforehand on samples of your data with
+  `flate.TrainHuffmanTable(samples)`. `MarshalBinary` / `UnmarshalBinary` save
+  and load them (170 bytes). The output depends on the input and the table only.
+- `SetAdaptiveHuffman(true)`: codes learnt from the recent inputs, without
+  samples. The output then depends on the earlier inputs, and reveals roughly
+  how often each byte value occurs in them.
+
+A block that the codes do not suit gets its own, as without the option. Any
+DEFLATE decoder reads the output. Compared with `SetSmallInputTuning` alone
+(EPYC 9454P, fastest of 15 runs; JSON API requests by size, the others 120
+inputs each of 630 bytes to 32 KiB, half of the files used for training):
+
+| Data | Trained: speed | size | Adaptive: speed | size |
+|---|---|---|---|---|
+| JSON, 1-2 KB | 2.5x | +7.4% | 2.0x | +8.2% |
+| JSON, 2-4 KB | 2.3x | +5.3% | 2.1x | +5.2% |
+| JSON, 4-8 KB | 1.7x | +3.9% | 1.5x | +5.0% |
+| JSON, 8-16 KB | 1.4x | +3.0% | 1.4x | +1.6% |
+| JSON, 16-64 KB | 1.4x | +2.6% | 1.3x | +3.3% |
+| HTML | 1.2x | +3.7% | 1.2x | +5.4% |
+| Go source | 1.1x | +3.1% | 1.2x | +5.6% |
+| Manual pages | 1.2x | +3.6% | 1.2x | +4.2% |
+| SVG | 1.2x | +4.7% | 1.1x | +2.6% |
+| Machine code | 1.25x | +2.4% | 1.2x | +2.6% |
+| All of them mixed | 1.1x | +5.2% | 0.96x | +0.1% |
+| Random bytes | 1.0x | 0 | 1.0x | 0 |
+
+Single inputs can come out much larger than that (up to 48% in these tests,
+83% with one table for the mixed data). A table trained on other data than it
+is used for gains less and costs more (up to 12% in size), or, if no block
+suits it, costs up to 20% in time.
+
 **Opt-in: skipping incompressible data.** libdeflate runs its full match
 search on random or already-compressed data (JPEG, PNG, video, zip, gzip,
 xz, zstd) and then writes stored blocks anyway, so such input compresses at

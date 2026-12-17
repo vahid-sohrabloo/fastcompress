@@ -67,7 +67,8 @@ func CompressBound(n int) int {
 // MTIME 0, OS 255 "unknown", XFL from the level), the raw DEFLATE data of
 // package flate, then the CRC-32 and the size modulo 2^32. Its output is
 // byte-identical to libdeflate v1.26's libdeflate_gzip_compress at the same
-// level (unless SetSkipIncompressible or SetSmallInputTuning is on).
+// level (unless SetSkipIncompressible, SetSmallInputTuning, SetHuffmanTable
+// or SetAdaptiveHuffman is on).
 //
 // The zero value is not usable (its methods panic); create Compressors
 // with NewCompressor. A Compressor is not safe for concurrent use; use one
@@ -147,6 +148,20 @@ func (c *Compressor) SetSmallInputTuning(on bool) { c.c.SetSmallInputTuning(on) 
 // SmallInputTuning reports whether the small-input tuning is on
 // (SetSmallInputTuning).
 func (c *Compressor) SmallInputTuning() bool { return c.c.SmallInputTuning() }
+
+// SetHuffmanTable makes level 1 use the ready-made Huffman codes of t
+// (flate.TrainHuffmanTable) for inputs of 512 bytes to 64 KiB: faster, for
+// somewhat more output. nil turns it off (the default). See
+// flate.Compressor.SetHuffmanTable.
+func (c *Compressor) SetHuffmanTable(t *flate.HuffmanTable) {
+	c.c.SetHuffmanTable((*deflate.HuffmanTable)(t))
+}
+
+// SetAdaptiveHuffman turns on or off (the default) a Huffman table that the
+// Compressor learns from its recent inputs. The output then depends on them,
+// and reveals roughly how often each byte value occurs in them. See
+// flate.Compressor.SetAdaptiveHuffman.
+func (c *Compressor) SetAdaptiveHuffman(on bool) { c.c.SetAdaptiveHuffman(on) }
 
 // Compress compresses src into dst as a gzip member and returns the
 // compressed size. If dst is too small it returns 0 and ErrShortBuffer; a

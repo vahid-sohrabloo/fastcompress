@@ -49,7 +49,7 @@ func (e *levelError) Unwrap() error { return ErrInvalidLevel }
 //     underlying writer) only when a chunk fills up.
 //   - When at most 1 MiB is written in total and Flush is never called,
 //     the stream is byte-identical to Compress (libdeflate) at the same
-//     level (with SetSkipIncompressible and SetSmallInputTuning off, the
+//     level (with the opt-in settings off, the
 //     defaults). Larger or
 //     flushed streams differ from libdeflate's (libdeflate has no
 //     streaming mode) but always decode with any DEFLATE decoder. Without
@@ -125,8 +125,8 @@ func NewWriterDict(w io.Writer, level int, dict []byte) (*Writer, error) {
 // Reset discards the Writer's state (buffered data, sticky error, closed
 // state) and makes it equivalent to the result of NewWriter or
 // NewWriterDict with w and the Writer's level and dictionary, keeping its
-// buffers and Compressor, and the SetSkipIncompressible and
-// SetSmallInputTuning settings.
+// buffers and Compressor, and the SetSkipIncompressible,
+// SetSmallInputTuning, SetHuffmanTable and SetAdaptiveHuffman settings.
 func (z *Writer) Reset(w io.Writer) {
 	z.w = w
 	z.err = nil
@@ -165,6 +165,21 @@ func (z *Writer) SetSmallInputTuning(on bool) { z.c.SetSmallInputTuning(on) }
 // SmallInputTuning reports whether the small-input tuning is on
 // (SetSmallInputTuning).
 func (z *Writer) SmallInputTuning() bool { return z.c.SmallInputTuning() }
+
+// SetHuffmanTable makes the Writer's compressor use the ready-made Huffman
+// codes of t at level 1; nil turns it off (the default). See
+// Compressor.SetHuffmanTable for what it does and for which data. It
+// applies to data compressed after the call and is kept across Reset.
+func (z *Writer) SetHuffmanTable(t *HuffmanTable) {
+	z.c.SetHuffmanTable((*deflate.HuffmanTable)(t))
+}
+
+// SetAdaptiveHuffman turns on or off (the default) a Huffman table that the
+// Writer's compressor learns from its recent streams. See
+// Compressor.SetAdaptiveHuffman for what it does, for which data, and for
+// what the output then reveals about earlier streams. It applies to data
+// compressed after the call; it and what was learnt are kept across Reset.
+func (z *Writer) SetAdaptiveHuffman(on bool) { z.c.SetAdaptiveHuffman(on) }
 
 // grow makes buf hold at least need bytes (at most windowSize+chunkSize),
 // doubling it so the copies stay amortised.

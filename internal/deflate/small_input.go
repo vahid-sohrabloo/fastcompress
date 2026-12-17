@@ -98,7 +98,15 @@ func (c *Compressor) SetSmallInputTuning(on bool) {
 	c.smallInput = on
 	// Level 1: the table of its small-input search (allocated once, kept
 	// when the tuning is turned off).
-	if on && c.pf != nil && c.pf.fsTab == nil {
+	if on {
+		c.allocFastestSmall()
+	}
+}
+
+// allocFastestSmall allocates the table of compress_fastest_small.go at
+// level 1, once.
+func (c *Compressor) allocFastestSmall() {
+	if c.pf != nil && c.pf.fsTab == nil {
 		c.pf.fsTab = new([1 << fsOrder]uint32)
 		c.pf.fsBase = fsBaseMin
 	}

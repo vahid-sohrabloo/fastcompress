@@ -36,6 +36,11 @@
 //     larger output up to 64 KiB, 10-17% above), faster on many small
 //     payloads (see Compressor.SetSmallInputTuning); the output then
 //     differs from libdeflate's.
+//   - Opt-in (SetHuffmanTable and SetAdaptiveHuffman on a Compressor or
+//     Writer, off by default): level 1 uses Huffman codes trained on
+//     samples, or learnt from earlier inputs, instead of building codes for
+//     every block: faster on small payloads, for somewhat more output,
+//     which then differs from libdeflate's.
 //   - Levels are libdeflate's: NoCompression (0, stored blocks), BestSpeed
 //     (1) .. BestCompression (9), DefaultCompression (-1, which is level 6),
 //     and the extensions Level10..Level12 (MaxLevel), libdeflate's slower
@@ -170,6 +175,8 @@
 // turned on again.
 // At level 1, SetSmallInputTuning(true) likewise adds 64 KiB the first time
 // it is turned on.
+// SetHuffmanTable and SetAdaptiveHuffman add the same 64 KiB and about
+// 120 KiB for as long as they are on.
 //
 // Compressors and Decompressors are not safe for concurrent use; separate
 // instances may be used concurrently. The zero value of a Decompressor is
