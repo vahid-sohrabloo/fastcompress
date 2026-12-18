@@ -120,18 +120,20 @@ func (c *Compressor) SkipIncompressible() bool { return c.c.SkipIncompressible()
 
 // SetSmallInputTuning turns the small-input tuning on or off (off by
 // default), for many small payloads compressed one by one. With it on,
-// levels 1..4 compress inputs of at most 64 KiB faster.
+// levels 2..4 compress inputs of at most 64 KiB faster, and level 1 inputs
+// of any size (up to 1 GiB).
 //
 // Level 1 compresses such an input, when it has no history (Compress,
-// AppendCompress, or a Writer's first chunk without a dictionary) and
+// AppendCompress, or a Writer as its SetSmallInputTuning describes) and
 // SetSkipIncompressible is off, with a different, simpler search: one
 // hash-table probe per position, skipping ahead over data without
 // matches. On 1-64 KiB JSON it is about 1.2-1.9x as fast as level 1
 // without the tuning (1.4-2.3x as fast as level 3 with it) for 2-5.5%
-// more output. The first SetSmallInputTuning(true) at level 1 allocates
+// more output. On larger JSON it is about 1.4x as fast, for 10-17% more
+// output. The first SetSmallInputTuning(true) at level 1 allocates
 // its 64 KiB table. Other level 1 inputs (with history or
-// SetSkipIncompressible) use a hash table sized to the input (up to
-// 8 KiB) instead of libdeflate's 128 KiB one.
+// SetSkipIncompressible) of at most 64 KiB use a hash table sized to the
+// input (up to 8 KiB) instead of libdeflate's 128 KiB one.
 //
 // Levels 2..4 use match-finder hash tables sized to the input instead of
 // libdeflate's fixed 128-192 KiB ones, which every call must clear, and a
@@ -142,7 +144,8 @@ func (c *Compressor) SkipIncompressible() bool { return c.c.SkipIncompressible()
 // at level 3, 0.6% smaller at level 2 and 0.1% larger at level 4.
 //
 // The output then differs from libdeflate's (it still decodes with any
-// DEFLATE decoder). Other levels and larger inputs are unaffected.
+// DEFLATE decoder). Other levels, and larger inputs at levels 2..4,
+// are unaffected.
 func (c *Compressor) SetSmallInputTuning(on bool) { c.c.SetSmallInputTuning(on) }
 
 // SmallInputTuning reports whether the small-input tuning is on
@@ -167,15 +170,17 @@ func (c *Compressor) Compress(dst, src []byte) (n int, err error) {
 func (c *Compressor) CompressBound(n int) int { return CompressBound(n) }
 
 // AppendCompress appends the compressed form of src to dst and returns the
-// extended slice. It makes room for CompressBound(len(src)) bytes after
-// len(dst) (growing dst only if its capacity is too small), so it never
-// returns ErrShortBuffer; the bytes of dst before len(dst) are not
-// modified. The whole capacity of dst, not only dst[:len(dst)], must not
-// overlap src: the compressed data is written into the spare capacity.
+// extended slice. It grows dst if needed, so it never returns
+// ErrShortBuffer: to CompressBound(len(src)) spare bytes at once for a src
+// of up to about 128 KiB, step by step with the output for a larger one
+// (so the result takes far less memory than src if it compresses well). The
+// bytes of dst before len(dst) are not modified. The whole capacity of
+// dst, not only dst[:len(dst)], must not overlap src: the compressed data
+// is written into the spare capacity.
 // The returned error is always nil; it is there so that the signature
 // matches AppendDecompress.
 func (c *Compressor) AppendCompress(dst, src []byte) ([]byte, error) {
-	return appendbuf.Compress(c.c, appendbuf.Raw, dst, src, CompressBound(len(src))), nil
+	return appendbuf.Compress(c.c, appendbuf.Raw, dst, src), nil
 }
 
 // A Decompressor decompresses whole buffers of raw DEFLATE (RFC 1951). It

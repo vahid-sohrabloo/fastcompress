@@ -646,14 +646,17 @@ func (c *Compressor) skipBlockStart(os *outputBitstream, in []byte, inNext, maxE
 
 // writeStoredRange outputs block (not empty) as stored blocks, or sets
 // os.overflow if they do not fit (the space flushBlock computes for its
-// uncompressed choice).
+// uncompressed choice) and os.out may not grow.
 func (c *Compressor) writeStoredRange(os *outputBitstream, block []byte, isFinalBlock bool) {
 	n := uint64(len(block))
 	bitcount := uint64(os.bitcount)
 	cost := 3 + (-(bitcount + 3) & 7) + 32 + 40*((n+math.MaxUint16-1)/math.MaxUint16-1) + 8*n
-	if (bitcount+cost+7)/8 > uint64(len(os.out)-os.next) {
-		os.overflow = true
-		return
+	if need := (bitcount + cost + 7) / 8; need > uint64(len(os.out)-os.next) {
+		if os.growMax == 0 {
+			os.overflow = true
+			return
+		}
+		os.grow(int(need)) // (compress_append.go)
 	}
 	c.writeUncompressedBlocks(os, block, isFinalBlock)
 	c.skip.stats.skipped += len(block)

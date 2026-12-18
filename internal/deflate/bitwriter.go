@@ -46,6 +46,11 @@ type outputBitstream struct {
 
 	// True if the output buffer ran out of space. C: overflow
 	overflow bool
+
+	// Not in C (compress_append.go): when growMax > 0, out is replaced by a
+	// larger copy instead of overflowing, of a capacity of about growMax at
+	// most; growTail bytes of capacity are kept free after out.
+	growMax, growTail int
 }
 
 // init sets up the bitstream for writing out from the start, as
