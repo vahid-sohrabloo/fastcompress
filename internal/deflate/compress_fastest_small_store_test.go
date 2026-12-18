@@ -103,20 +103,39 @@ func TestFastestSmallStorePath(t *testing.T) {
 		}
 	}
 
-	// 192 values: 5% smaller with codes, so hardly ever stored.
+	// Records whose random fields any half of the pieces can all hit.
+	for _, tc := range []struct{ n, record, random int }{
+		{65536, 16384, 11 << 10},
+		{fsSample, 64, 32},
+		{4096, 512, 256},
+	} {
+		in := randData(4, tc.n)
+		for i := range in {
+			if i%tc.record >= tc.random {
+				in[i] = "0123456789abcdef"[in[i]&15]
+			}
+		}
+		best := len(compressAt(t, NewHuffmanOnlyCompressor(), in))
+		if got := len(compressAt(t, c, in)); got > best+best/30 {
+			t.Errorf("%d bytes of records of %d random bytes and %d hex: %d bytes, %d with codes",
+				tc.n, tc.random, tc.record-tc.random, got, best)
+		}
+	}
+
+	// 160 values: 8% smaller with codes, so hardly ever stored.
 	stored := 0
 	for seed := range uint64(300) {
 		r := rand.New(rand.NewPCG(seed, 9))
 		in := make([]byte, 60000)
 		for i := range in {
-			in[i] = byte(r.IntN(192))
+			in[i] = byte(r.IntN(160))
 		}
 		if fsIncompressible(in, 0) {
 			stored++
 		}
 	}
-	if stored > 30 {
-		t.Errorf("%d of 300 blocks of 192 values stored", stored)
+	if stored > 3 {
+		t.Errorf("%d of 300 blocks of 160 values stored", stored)
 	}
 }
 
@@ -131,7 +150,7 @@ func randPerm(seed uint64) []byte {
 	return b
 }
 
-// What storing costs on skewed bytes, against the codes: about the 3.3% of
+// What storing costs on skewed bytes, against the codes: about the 4.7% of
 // fsSampleMaxPairs at most (blocks with untypical samples can lose more).
 func TestFastestSmallStoreLoss(t *testing.T) {
 	c := fsCompressor(t)
@@ -139,7 +158,7 @@ func TestFastestSmallStoreLoss(t *testing.T) {
 		in := skewedBytes(uint64(extra), 60000, extra)
 		got := len(compressAt(t, c, in))
 		// The same block with codes of its own.
-		if best := len(compressAt(t, NewHuffmanOnlyCompressor(), in)); got > best+best/30 {
+		if best := len(compressAt(t, NewHuffmanOnlyCompressor(), in)); got > best+best/20 {
 			t.Errorf("extra %d: %d bytes, %d with codes", extra, got, best)
 		}
 	}
