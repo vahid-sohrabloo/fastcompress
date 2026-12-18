@@ -1,6 +1,7 @@
 // Not a port: the level 1 compressor of the small-input tuning
 // (SetSmallInputTuning, small_input.go) for inputs of at most fsMaxInput
-// (1 GiB) bytes, compressed without history and without
+// (1 GiB) bytes, and of the Huffman tables (huffman_table.go) for inputs of at
+// most smallInputMax bytes, compressed without history and without
 // SetSkipIncompressible. It is a faster, simpler search than libdeflate's
 // level 1, in the style of klauspost/compress's fast flate levels:
 //
@@ -92,12 +93,13 @@ func fsValid(s int, rel uint32) bool {
 // bytes with more to follow is left to the search its next chunks get (they
 // have history), so that a long stream is compressed in one way.
 func (c *Compressor) useFastestSmall(n int) bool {
-	return c.smallInput && n <= fsMaxInput && n >= fsMinInput && c.histLen == 0 && !c.skipIncompressible &&
+	return (c.smallInput || c.huff != nil && n >= huffMinBlock && n <= smallInputMax) && n <= fsMaxInput && n >= fsMinInput && c.histLen == 0 && !c.skipIncompressible &&
 		(n <= smallInputMax || !c.nonFinal)
 }
 
 // deflateCompressFastestSmall compresses in (len(in) >= fsMinInput) as
-// described above. c.pf.fsTab is allocated (by SetSmallInputTuning).
+// described above. c.pf.fsTab is allocated (by
+// allocFastestSmall).
 func deflateCompressFastestSmall(c *Compressor, in []byte, os *outputBitstream) {
 	pf := c.pf
 	tbl := pf.fsTab
@@ -112,6 +114,12 @@ func deflateCompressFastestSmall(c *Compressor, in []byte, os *outputBitstream) 
 	seq := 0
 	c.beginSequences(&seqs[0])
 	litlen := &c.freqs.litlen
+	huff := c.huff
+	if len(in) > smallInputMax {
+		huff = nil
+	}
+	matched := 0             // bytes of the block covered by matches
+	count := !huff.useNext() // whether the search counts the symbols
 	blockBegin, nextEmit, s := 0, 0, 0
 	// The input is searched in segments that end at sLimit (constant in the
 	// search loop, which is faster than a limit that follows the blocks).
@@ -160,21 +168,24 @@ func deflateCompressFastestSmall(c *Compressor, in []byte, os *outputBitstream) 
 				}
 
 				// Output the literals before the match, and the match.
-				lits := in[nextEmit:s]
-				for len(lits) >= 4 {
-					litlen[lits[0]]++
-					litlen[lits[1]]++
-					litlen[lits[2]]++
-					litlen[lits[3]]++
-					lits = lits[4:]
-				}
-				for _, b := range lits {
-					litlen[b]++
-				}
 				offset := uint32(s - t)
 				offsetSlot := deflateGetOffsetSlot(offset)
-				litlen[deflateFirstLenSym+uint32(deflateLengthSlot[l])]++
-				c.freqs.offset[offsetSlot]++
+				if count {
+					lits := in[nextEmit:s]
+					for len(lits) >= 4 {
+						litlen[lits[0]]++
+						litlen[lits[1]]++
+						litlen[lits[2]]++
+						litlen[lits[3]]++
+						lits = lits[4:]
+					}
+					for _, b := range lits {
+						litlen[b]++
+					}
+					litlen[deflateFirstLenSym+uint32(deflateLengthSlot[l])]++
+					c.freqs.offset[offsetSlot]++
+				}
+				matched += int(l)
 				sq := &seqs[seq]
 				sq.litrunlenAndLength = uint32(s-nextEmit) | l<<seqLengthShift
 				sq.offset = uint16(offset)
@@ -189,12 +200,13 @@ func deflateCompressFastestSmall(c *Compressor, in []byte, os *outputBitstream) 
 				// store (it has room for the end of the last sequence), not an
 				// empty block after it.
 				if seq >= fastSeqStoreLength && s < len(in) {
-					c.finishBlock(os, in[blockBegin:s], seqs, false)
+					c.finishFastestSmall(huff, os, in[blockBegin:s], seqs[:seq+1], matched, count, false)
 					if os.overflow {
 						return
 					}
 					blockBegin, seq = s, 0
 					c.beginSequences(&seqs[0])
+					matched, count = 0, !huff.useNext()
 				}
 				if s >= sLimit {
 					break outer
@@ -226,21 +238,18 @@ func deflateCompressFastestSmall(c *Compressor, in []byte, os *outputBitstream) 
 		// sequence store).
 		s = max(sLimit, nextEmit)
 		if s > blockBegin {
-			for _, b := range in[nextEmit:s] {
-				c.chooseLiteral(uint32(b), &seqs[seq])
-			}
-			c.finishBlock(os, in[blockBegin:s], seqs, false)
+			c.lastLiterals(in[nextEmit:s], &seqs[seq], count)
+			c.finishFastestSmall(huff, os, in[blockBegin:s], seqs[:seq+1], matched, count, false)
 			if os.overflow {
 				return
 			}
 			c.beginSequences(&seqs[0])
+			matched, count = 0, !huff.useNext()
 		}
 		blockBegin, nextEmit, seq = s, s, 0
 	}
 
 	// The literals after the last match, and the final block.
-	for _, b := range in[nextEmit:] {
-		c.chooseLiteral(uint32(b), &seqs[seq])
-	}
-	c.finishBlock(os, in[blockBegin:], seqs, !c.nonFinal)
+	c.lastLiterals(in[nextEmit:], &seqs[seq], count)
+	c.finishFastestSmall(huff, os, in[blockBegin:], seqs[:seq+1], matched, count, !c.nonFinal)
 }

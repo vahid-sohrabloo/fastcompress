@@ -19,6 +19,8 @@
 + func (c *Compressor) Compress(dst, src []byte) (n int, err error)
 + func (c *Compressor) CompressBound(n int) int
 + func (c *Compressor) Level() int
++ func (c *Compressor) SetAdaptiveHuffman(on bool)
++ func (c *Compressor) SetHuffmanTable(t *flate.HuffmanTable)
 + func (c *Compressor) SetSkipIncompressible(on bool)
 + func (c *Compressor) SetSmallInputTuning(on bool)
 + func (c *Compressor) SkipIncompressible() bool
@@ -28,6 +30,8 @@
 + func (d *Decompressor) DecompressEx(dst, src []byte) (nIn, nOut int, err error)
 + func (d *Decompressor) MaxOutput() int
 + func (d *Decompressor) SetMaxOutput(n int)
++ func (z *Writer) SetAdaptiveHuffman(on bool)
++ func (z *Writer) SetHuffmanTable(t *flate.HuffmanTable)
 + func (z *Writer) SetSkipIncompressible(on bool)
 + func (z *Writer) SetSmallInputTuning(on bool)
 + func (z *Writer) SkipIncompressible() bool

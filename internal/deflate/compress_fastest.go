@@ -101,7 +101,15 @@ func deflateCompressFastest(c *Compressor, in []byte, os *outputBitstream) {
 	// there is nothing to reset after the run (clearMatchfinder).
 	if c.useFastestSmall(inEnd) {
 		pf.runClean = false
+		h := c.huff
+		mayFail := h != nil && h.adaptive && os.growMax == 0 && len(os.out)-os.next < c.CompressBound(len(in))
+		if mayFail {
+			h.saved = h.huffLearnt
+		}
 		deflateCompressFastestSmall(c, in, os)
+		if mayFail && os.overflow {
+			h.huffLearnt = h.saved
+		}
 		return
 	}
 	mf := &pf.htMf
