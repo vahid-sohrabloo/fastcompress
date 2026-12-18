@@ -132,6 +132,11 @@ func (c *Compressor) SkipIncompressible() bool { return c.c.SkipIncompressible()
 // SetSkipIncompressible) of at most 64 KiB use a hash table sized to the
 // input (up to 8 KiB) instead of libdeflate's 128 KiB one.
 //
+// At level 1 a block of random-looking bytes with hardly any matches (data
+// that is compressed already) is stored without building Huffman codes for
+// it, about 6-9x as fast for at most 0.2% more output in our tests (random
+// bytes, deflated data, PNG, JPEG).
+//
 // Levels 2..4 use match-finder hash tables sized to the input instead of
 // libdeflate's fixed 128-192 KiB ones, which every call must clear, and a
 // search tuned for small inputs (longer nice lengths, fewer positions of
