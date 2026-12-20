@@ -190,7 +190,7 @@ not excepted costs far less CPU: at level 6 random data compresses about
 out the same, at the same speed. `SkipFast` decides from a sample and can
 store data that only just compresses (0.5-2% larger on JPEG);
 `fcgzhttp.GzipSkipIncompressibleMode(flate.SkipSafe)` reads all of it, and
-`flate.SkipOff` (or `GzipSkipIncompressible(false)`) turns it off, for
+`flate.SkipOff` turns it off, for
 libdeflate's exact bytes.
 
 On the client side, `fcgzhttp.Transport` wraps an `http.RoundTripper` (nil

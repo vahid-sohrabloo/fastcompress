@@ -1671,7 +1671,7 @@ func TestEmptyFirstWriteFixesHeader(t *testing.T) {
 }
 
 // The gzip encoder's incompressible-data shortcut is SkipFast by default;
-// GzipSkipIncompressibleMode and GzipSkipIncompressible select the others.
+// GzipSkipIncompressibleMode selects the others.
 // All configurations take writers from the same pools, so requests cycle
 // through them; each response matches a gzip.Writer with its own setting.
 func TestGzipSkipIncompressible(t *testing.T) {
@@ -1705,8 +1705,6 @@ func TestGzipSkipIncompressible(t *testing.T) {
 		}
 		cfgs := []cfg{
 			{"default", nil, fast},
-			{"GzipSkipIncompressible(false)", []Option{GzipSkipIncompressible(false)}, off},
-			{"GzipSkipIncompressible(true)", []Option{GzipSkipIncompressible(true)}, safe},
 			{"GzipSkipIncompressibleMode(SkipFast)", []Option{GzipSkipIncompressibleMode(flate.SkipFast)}, fast},
 			{"GzipSkipIncompressibleMode(SkipSafe)", []Option{GzipSkipIncompressibleMode(flate.SkipSafe)}, safe},
 			{"GzipSkipIncompressibleMode(SkipOff)", []Option{GzipSkipIncompressibleMode(flate.SkipOff)}, off},
@@ -1735,7 +1733,7 @@ func TestGzipSkipIncompressibleNoEffectLevels(t *testing.T) {
 	for _, level := range []int{gzip.NoCompression, gzip.HuffmanOnly} {
 		var got bytes.Buffer
 		w := newGzipWriter(&got, level, flate.SkipFast)
-		if w.w.SkipIncompressible() {
+		if w.w.SkipIncompressibleMode() != flate.SkipOff {
 			t.Errorf("level %d: the shortcut was turned on", level)
 		}
 		if _, err := w.Write(payload); err != nil {
