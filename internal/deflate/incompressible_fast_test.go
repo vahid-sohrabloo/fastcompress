@@ -62,8 +62,8 @@ func TestSkipFastRoundTrip(t *testing.T) {
 					continue
 				}
 				switch {
-				case len(c.Data) < skipFastMin && tuning && l <= 2:
-					// (The small-input searches of levels 1 and 2 store it
+				case len(c.Data) < skipFastMin && tuning && l <= 3:
+					// (The small-input searches of levels 1 to 3 store it
 					// themselves.)
 				case len(c.Data) < skipFastMin:
 					if st.skipped != 0 {

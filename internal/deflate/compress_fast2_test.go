@@ -25,18 +25,58 @@ func f2Words(seed uint64, n int) []byte {
 	return b[:n]
 }
 
-// f2Compressor returns a level 2 compressor with the small-input tuning on.
-func f2Compressor(t testing.TB) *Compressor {
-	c := mustCompressor(t, 2)
+// fastLevelsOwn are the levels with a search of their own with the
+// small-input tuning in compress_fast2.go and compress_fast3.go.
+var fastLevelsOwn = []int{2, 3}
+
+// f2Compressor returns a compressor at level (2 or 3) with the small-input
+// tuning on.
+func f2Compressor(t testing.TB, level int) *Compressor {
+	c := mustCompressor(t, level)
 	c.SetSmallInputTuning(true)
 	return c
 }
 
-// Level 2 with the tuning uses compress_fast2.go for the inputs of
+// f2Fill sets every entry of c's table to v.
+func f2Fill(c *Compressor, v uint32) {
+	if c.pg.f2Tab != nil {
+		for i := range c.pg.f2Tab {
+			c.pg.f2Tab[i] = v
+		}
+	}
+	if c.pg.f3Tab != nil {
+		for i := range c.pg.f3Tab {
+			c.pg.f3Tab[i] = [2]uint32{v, v}
+		}
+	}
+}
+
+// f2Has reports whether an entry of c's table is v.
+func f2Has(c *Compressor, v uint32) bool {
+	if c.pg.f2Tab != nil && slices.Contains(c.pg.f2Tab[:], v) {
+		return true
+	}
+	if c.pg.f3Tab != nil {
+		for _, b := range c.pg.f3Tab {
+			if b[0] == v || b[1] == v {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// Levels 2 and 3 with the tuning use compress_fast2.go and compress_fast3.go for the inputs of
 // fsInputs: each round-trips, a reused compressor gives a fresh one's
 // output, and the base advances by the length of each input searched.
 func TestFast2RoundTrip(t *testing.T) {
-	c := f2Compressor(t)
+	for _, level := range fastLevelsOwn {
+		testFast2RoundTrip(t, level)
+	}
+}
+
+func testFast2RoundTrip(t *testing.T, level int) {
+	c := f2Compressor(t, level)
 	for _, in := range append(fsInputs(), jsonLike(5, 300000), f2Words(6, 200000)) {
 		b := c.pg.f2Base
 		got := compressAt(t, c, in)
@@ -45,10 +85,10 @@ func TestFast2RoundTrip(t *testing.T) {
 		}
 		// (Inputs up to maxPassthroughSize are output as literals.)
 		if len(in) > max(fsMinInput, int(c.maxPassthroughSize)) && c.pg.f2Base-b != uint32(len(in)) {
-			t.Fatalf("%d bytes: base advanced by %d, want %d", len(in), c.pg.f2Base-b, len(in))
+			t.Fatalf("level %d, %d bytes: base advanced by %d, want %d", level, len(in), c.pg.f2Base-b, len(in))
 		}
 		if len(in) > 1000 && len(in)%7 == 0 {
-			if fresh := compressAt(t, f2Compressor(t), in); !bytes.Equal(got, fresh) {
+			if fresh := compressAt(t, f2Compressor(t, level), in); !bytes.Equal(got, fresh) {
 				t.Fatalf("%d bytes: reused compressor's output differs from a fresh one's", len(in))
 			}
 		}
@@ -57,9 +97,15 @@ func TestFast2RoundTrip(t *testing.T) {
 
 // The base wraps as at level 1 (TestFastestSmallBaseReset).
 func TestFast2BaseReset(t *testing.T) {
-	c := f2Compressor(t)
+	for _, level := range fastLevelsOwn {
+		testFast2BaseReset(t, level)
+	}
+}
+
+func testFast2BaseReset(t *testing.T, level int) {
+	c := f2Compressor(t, level)
 	in := jsonLike(9, 20000)
-	want := compressAt(t, f2Compressor(t), in)
+	want := compressAt(t, f2Compressor(t, level), in)
 	compressAt(t, c, jsonLike(8, 2000))
 	c.pg.f2Base = fsBaseMax - 30000
 	compressAt(t, c, randData(10, 30000))
@@ -70,20 +116,24 @@ func TestFast2BaseReset(t *testing.T) {
 		t.Fatal("after the reset: output differs from a fresh compressor's")
 	}
 	stale := uint32(fsBaseMin + 3*len(in))
-	for i := range c.pg.f2Tab {
-		c.pg.f2Tab[i] = stale
-	}
+	f2Fill(c, stale)
 	c.pg.f2Base = fsBaseMax - uint32(len(in)) + 1
 	compressAt(t, c, in)
-	if i := slices.Index(c.pg.f2Tab[:], stale); i >= 0 {
-		t.Fatalf("entry %d kept across the reset", i)
+	if f2Has(c, stale) {
+		t.Fatalf("level %d: an entry kept across the reset", level)
 	}
 }
 
 // A too small output buffer gives 0, also between the blocks of an input
 // with more matches than the sequence store holds (TestFastestSmallOverflow).
 func TestFast2Overflow(t *testing.T) {
-	c := f2Compressor(t)
+	for _, level := range fastLevelsOwn {
+		testFast2Overflow(t, level)
+	}
+}
+
+func testFast2Overflow(t *testing.T, level int) {
+	c := f2Compressor(t, level)
 	for _, in := range [][]byte{f2Words(1, smallInputMax), jsonLike(2, 300000)} {
 		full := compressAt(t, c, in)
 		bs, err := walkBlocks(full)
@@ -108,14 +158,16 @@ func TestFast2Overflow(t *testing.T) {
 // Compressing at level 2 with the tuning does not allocate (the table is
 // allocated by SetSmallInputTuning).
 func TestFast2NoAlloc(t *testing.T) {
-	c := mustCompressor(t, 2)
-	if c.pg.f2Tab != nil {
-		t.Fatal("table allocated without the tuning")
-	}
-	c.SetSmallInputTuning(true)
-	in := jsonLike(3, 50000)
-	dst := make([]byte, c.CompressBound(len(in)))
-	if a := testing.AllocsPerRun(5, func() { c.Compress(dst, in) }); a != 0 {
-		t.Fatalf("%v allocations per call", a)
+	for _, level := range fastLevelsOwn {
+		c := mustCompressor(t, level)
+		if c.pg.f2Tab != nil || c.pg.f3Tab != nil {
+			t.Fatalf("level %d: table allocated without the tuning", level)
+		}
+		c.SetSmallInputTuning(true)
+		in := jsonLike(3, 50000)
+		dst := make([]byte, c.CompressBound(len(in)))
+		if a := testing.AllocsPerRun(5, func() { c.Compress(dst, in) }); a != 0 {
+			t.Fatalf("level %d: %v allocations per call", level, a)
+		}
 	}
 }
