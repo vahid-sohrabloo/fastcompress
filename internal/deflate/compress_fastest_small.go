@@ -87,12 +87,17 @@ func fsIncompressible(block []byte, matched int) bool {
 	if len(block) < fsSample || matched > len(block)/fsStoreMatchedDiv {
 		return false
 	}
+	if useSampleAsm {
+		return samplePairsAsm(&block[0], len(block)/fsSamplePieces, fsSamplePiece, fsSampleMaxPairs)
+	}
 	var counts [256]uint16
 	pairs := uint32(0)
 	// One piece in each of fsSamplePieces equal parts, at a different place
 	// in each (158/256 is about the golden ratio), as pieces at equal
 	// distances could all hit the same field of fixed-size records. All of
 	// them: any fewer can all hit the random fields of some records.
+	// The count only grows: a piece past the bound decides (compressible
+	// data, the common case, is out after a piece or two).
 	part := len(block) / fsSamplePieces
 	for i := range fsSamplePieces {
 		at := i*part + (part-fsSamplePiece)*(i*158&255)>>8
@@ -100,8 +105,11 @@ func fsIncompressible(block []byte, matched int) bool {
 			pairs += uint32(counts[b])
 			counts[b]++
 		}
+		if pairs > fsSampleMaxPairs {
+			return false
+		}
 	}
-	return pairs <= fsSampleMaxPairs
+	return true
 }
 
 // fsLimit returns where the segment of an n-byte input that begins at begin

@@ -109,6 +109,17 @@ func (s *skipState) fastEnd(in []byte, start int) int {
 		return start
 	}
 	s.stats.probes++
+	// The byte histograms first: compressible data fails them, and then
+	// needs no priming of the sparse search (the scans below would not
+	// run).
+	segEnd := chooseMaxBlockEnd(start, inEnd, skipFastSegLen)
+	if pEnd := chooseMaxBlockEnd(start, segEnd, skipFastPiece); !fastSample(in[start:segEnd]) &&
+		(pEnd == segEnd || !fastSample(in[start:pEnd])) {
+		s.stats.stage2++
+		s.stats.fails++
+		s.retry = start + skipFastPiece
+		return start
+	}
 	s.fastPrime(in, start)
 	end := start
 	for end < inEnd && end-start < skipMaxRun {
@@ -121,7 +132,7 @@ func (s *skipState) fastEnd(in []byte, start int) int {
 		// The run takes in the pieces of the failed segment before the
 		// first that fails on its own (with the window before it primed
 		// again: the failed scan inserted positions after it).
-		if pEnd := chooseMaxBlockEnd(end, segEnd, skipFastPiece); pEnd != segEnd {
+		if pEnd := chooseMaxBlockEnd(end, segEnd, skipFastPiece); pEnd != segEnd && fastSample(in[end:pEnd]) {
 			s.fastPrime(in, end)
 			for end < segEnd {
 				pEnd = chooseMaxBlockEnd(end, segEnd, skipFastPiece)
@@ -170,6 +181,9 @@ func fastSample(seg []byte) bool {
 	}
 	const sample = fsSamplePieces * skipFastSmallPiece
 	const maxPairs = sample * (sample - 1) / 2 / 256 * 13 / 10
+	if useSampleAsm {
+		return samplePairsAsm(&seg[0], len(seg)/fsSamplePieces, skipFastSmallPiece, maxPairs)
+	}
 	var counts [256]uint16
 	pairs := uint32(0)
 	part := len(seg) / fsSamplePieces
@@ -179,8 +193,11 @@ func fastSample(seg []byte) bool {
 			pairs += uint32(counts[b])
 			counts[b]++
 		}
+		if pairs > maxPairs { // the count only grows (see fsIncompressible)
+			return false
+		}
 	}
-	return pairs <= maxPairs
+	return true
 }
 
 // fastPass reports whether in[a:b] passes SkipFast's estimate: its byte
