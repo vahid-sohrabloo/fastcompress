@@ -190,7 +190,7 @@ not excepted costs far less CPU: at level 6 random data compresses about
 out the same, at the same speed. `SkipFast` decides from a sample and can
 store data that only just compresses (0.5-2% larger on JPEG);
 `fcgzhttp.GzipSkipIncompressibleMode(flate.SkipSafe)` reads all of it, and
-`flate.SkipOff` (or `GzipSkipIncompressible(false)`) turns it off, for
+`flate.SkipOff` turns it off, for
 libdeflate's exact bytes.
 
 On the client side, `fcgzhttp.Transport` wraps an `http.RoundTripper` (nil
@@ -332,7 +332,7 @@ The whole-buffer API:
 - No allocation per call with reused instances, except when an
   `AppendCompress` / `AppendDecompress` dst lacks the capacity (pool them:
   a level 6 compressor holds about 660 KiB, levels 10..12 about 8.6 MiB,
-  plus about 165 KiB once `SetSkipIncompressible` has been turned on (about
+  plus about 165 KiB once `SetSkipIncompressibleMode(SkipSafe)` has been turned on (about
   50 KiB for `SkipFast`), kept
   and reused if it is turned off and on again, a decompressor 13 KiB); instances are not safe for concurrent use. A
   zero `Compressor` is not usable (use `NewCompressor`); a zero
@@ -388,7 +388,7 @@ suits it, costs up to 20% in time.
 **Opt-in: skipping incompressible data.** libdeflate runs its full match
 search on random or already-compressed data (JPEG, PNG, video, zip, gzip,
 xz, zstd) and then writes stored blocks anyway, so such input compresses at
-about 100 MB/s at level 6. `SetSkipIncompressible(true)` on a `Compressor`
+about 100 MB/s at level 6. `SetSkipIncompressibleMode(flate.SkipSafe)` on a `Compressor`
 or `Writer` (all three packages; off by default) adds a cheap estimate at
 each block (byte histograms and a sampled count of LZ77 repeats) and writes
 the data it deems incompressible as stored blocks without the search:
@@ -414,7 +414,7 @@ levels 1-6 (up to 47x where klauspost does not skip the data) and 4-20x at
 levels 7-9, which do not skip in klauspost; on JPEG data of 64 KiB to
 16 MiB, 1.0-43x. Its output is the same size as klauspost's there (stored,
 100% of the input). The price is size on two kinds of data, which it
-stores where `SkipSafe` (`SetSkipIncompressible(true)`) compresses them:
+stores where `SkipSafe` compresses them:
 random-looking data with repeats spread thinly over it (more of it at
 levels 1-3, which search like klauspost's levels 1-3; from level 4 on the
 search is denser and its output stays within a few points of

@@ -71,7 +71,7 @@ func (e *levelError) Unwrap() error { return ErrInvalidLevel }
 //
 // Memory: about 2 MiB of buffers (grown on demand, so small streams use
 // less) plus the Compressor of the level (see the package documentation;
-// SetSkipIncompressible adds up to about 165 KiB),
+// SetSkipIncompressibleMode adds up to about 165 KiB),
 // kept across Reset. A Writer is not safe for concurrent use.
 type Writer struct {
 	w     io.Writer
@@ -125,7 +125,7 @@ func NewWriterDict(w io.Writer, level int, dict []byte) (*Writer, error) {
 // Reset discards the Writer's state (buffered data, sticky error, closed
 // state) and makes it equivalent to the result of NewWriter or
 // NewWriterDict with w and the Writer's level and dictionary, keeping its
-// buffers and Compressor, and the SetSkipIncompressible,
+// buffers and Compressor, and the SetSkipIncompressibleMode,
 // SetSmallInputTuning, SetHuffmanTable and SetAdaptiveHuffman settings.
 func (z *Writer) Reset(w io.Writer) {
 	z.w = w
@@ -139,23 +139,14 @@ func (z *Writer) Reset(w io.Writer) {
 	}
 }
 
-// SetSkipIncompressible turns the incompressible-data shortcut of the
-// Writer's compressor on or off (off by default; see
-// Compressor.SetSkipIncompressible). With it on, chunks holding data that
-// cannot be compressed (random bytes, already-compressed content) are
+// SetSkipIncompressibleMode selects the incompressible-data shortcut of the
+// Writer's compressor (SkipOff by default; see
+// Compressor.SetSkipIncompressibleMode). With it on, chunks holding data
+// that cannot be compressed (random bytes, already-compressed content) are
 // written as stored blocks without the match search, so the stream can
 // differ from libdeflate's. It applies to the data compressed after the
 // call and is kept across Reset. It has no effect at NoCompression and
 // HuffmanOnly.
-func (z *Writer) SetSkipIncompressible(on bool) { z.c.SetSkipIncompressible(on) }
-
-// SkipIncompressible reports whether the incompressible-data shortcut is
-// on (SetSkipIncompressible).
-func (z *Writer) SkipIncompressible() bool { return z.c.SkipIncompressible() }
-
-// SetSkipIncompressibleMode selects the incompressible-data shortcut of the
-// Writer's compressor (SkipOff by default; see
-// Compressor.SetSkipIncompressibleMode). It is kept across Reset.
 func (z *Writer) SetSkipIncompressibleMode(m SkipMode) { z.c.SetSkipIncompressibleMode(m) }
 
 // SkipIncompressibleMode returns the incompressible-data shortcut's mode

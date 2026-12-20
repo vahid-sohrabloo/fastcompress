@@ -17,13 +17,6 @@ import (
 	pkg "github.com/vahid-sohrabloo/fastcompress/flate"
 )
 
-// skipSetter is the incompressible-data shortcut's methods, which the
-// Writers and Compressors of flate, gzip and zlib all have.
-type skipSetter interface {
-	SetSkipIncompressible(on bool)
-	SkipIncompressible() bool
-}
-
 // skipStreamData returns compressible stream data around random runs: one
 // over several chunks, one inside a chunk, and the same text again after
 // it (matches reaching across the random run).
@@ -52,13 +45,13 @@ func skipStreamData() []byte {
 func skipWriter(t testing.TB, b *bytes.Buffer, level int) streamWriter {
 	t.Helper()
 	z := mustWriter(t, b, level)
-	s := z.(skipSetter)
-	if s.SkipIncompressible() {
+	s := z.(skipModeSetter)
+	if s.SkipIncompressibleMode() != flate.SkipOff {
 		t.Fatalf("level %d: the shortcut is on in a new Writer", level)
 	}
-	s.SetSkipIncompressible(true)
-	if !s.SkipIncompressible() {
-		t.Fatalf("level %d: SetSkipIncompressible(true) did not turn it on", level)
+	s.SetSkipIncompressibleMode(flate.SkipSafe)
+	if s.SkipIncompressibleMode() != flate.SkipSafe {
+		t.Fatalf("level %d: SetSkipIncompressibleMode(SkipSafe) did not turn it on", level)
 	}
 	return z
 }
@@ -94,7 +87,7 @@ func TestWriterSkipIncompressible(t *testing.T) {
 		// stream.
 		var small bytes.Buffer
 		z.Reset(&small)
-		if !z.(skipSetter).SkipIncompressible() {
+		if z.(skipModeSetter).SkipIncompressibleMode() != flate.SkipSafe {
 			t.Fatalf("level %d: Reset turned the shortcut off", level)
 		}
 		for p := 0; p < len(data); {
@@ -166,10 +159,10 @@ func TestCompressorSkipIncompressible(t *testing.T) {
 			t.Fatal(err)
 		}
 		ref, _ := pkg.NewCompressor(level)
-		var s skipSetter = c
-		s.SetSkipIncompressible(true)
-		if !s.SkipIncompressible() {
-			t.Fatal("SetSkipIncompressible(true) did not turn it on")
+		var s skipModeSetter = c
+		s.SetSkipIncompressibleMode(flate.SkipSafe)
+		if s.SkipIncompressibleMode() != flate.SkipSafe {
+			t.Fatal("SetSkipIncompressibleMode(SkipSafe) did not turn it on")
 		}
 		for _, src := range [][]byte{data, data[:300<<10+20000], text} {
 			dst := make([]byte, c.CompressBound(len(src)))
@@ -204,8 +197,7 @@ type skipModeSetter interface {
 }
 
 // The modes on the Compressor and the Writer: each reads back (an
-// unknown one as SkipOff), SetSkipIncompressible agrees, every stream
-// decodes, SkipFast stores the random runs (the output is at most a few
+// unknown one as SkipOff), every stream decodes, SkipFast stores the random runs (the output is at most a few
 // percent above SkipSafe's), and a Writer keeps the mode across Reset.
 func TestSkipIncompressibleModes(t *testing.T) {
 	data := skipStreamData()
@@ -225,9 +217,6 @@ func TestSkipIncompressibleModes(t *testing.T) {
 			if got := s.SkipIncompressibleMode(); got != want {
 				t.Fatalf("level %d: SetSkipIncompressibleMode(%d): mode %d", level, m, got)
 			}
-			if on := c.SkipIncompressible(); on != (want != flate.SkipOff) {
-				t.Fatalf("level %d mode %d: SkipIncompressible() = %v", level, want, on)
-			}
 			dst := make([]byte, c.CompressBound(len(data)))
 			n, err := c.Compress(dst, data)
 			if err != nil {
@@ -238,10 +227,6 @@ func TestSkipIncompressibleModes(t *testing.T) {
 		}
 		if sizes[flate.SkipFast] > sizes[flate.SkipSafe]+sizes[flate.SkipSafe]/50 {
 			t.Fatalf("level %d: %d bytes with SkipFast, %d with SkipSafe", level, sizes[flate.SkipFast], sizes[flate.SkipSafe])
-		}
-		c.SetSkipIncompressible(true)
-		if s.SkipIncompressibleMode() != flate.SkipSafe {
-			t.Fatalf("level %d: SetSkipIncompressible(true): mode %d", level, s.SkipIncompressibleMode())
 		}
 
 		var b bytes.Buffer
@@ -286,7 +271,7 @@ func TestWriterSkipIncompressibleOnThenOff(t *testing.T) {
 		if bytes.Equal(b.Bytes(), fresh.Bytes()) {
 			t.Fatalf("level %d: the shortcut did not change the output", level)
 		}
-		z.(skipSetter).SetSkipIncompressible(false)
+		z.(skipModeSetter).SetSkipIncompressibleMode(flate.SkipOff)
 		b.Reset()
 		z.Reset(&b)
 		writeAll(t, z, rand.New(rand.NewPCG(1, 1)), data, len(data), 0)
@@ -299,9 +284,9 @@ func TestWriterSkipIncompressibleOnThenOff(t *testing.T) {
 		dst := make([]byte, c.CompressBound(len(data)))
 		want := make([]byte, c.CompressBound(len(data)))
 		k, _ := ref.Compress(want, data)
-		c.SetSkipIncompressible(true)
+		c.SetSkipIncompressibleMode(flate.SkipSafe)
 		c.Compress(dst, data)
-		c.SetSkipIncompressible(false)
+		c.SetSkipIncompressibleMode(flate.SkipOff)
 		if n, _ := c.Compress(dst, data); !bytes.Equal(dst[:n], want[:k]) {
 			t.Fatalf("level %d: Compressor output after turning the shortcut off differs from a new one's", level)
 		}

@@ -87,7 +87,7 @@ func NewWriterLevelDict(w io.Writer, level int, dict []byte) (*Writer, error) {
 
 // Reset discards the Writer's state and makes it equivalent to
 // NewWriterLevelDict with w and the Writer's level and dictionary, keeping
-// its buffers and compressor, and the SetSkipIncompressible,
+// its buffers and compressor, and the SetSkipIncompressibleMode,
 // SetSmallInputTuning, SetHuffmanTable and SetAdaptiveHuffman settings.
 func (z *Writer) Reset(w io.Writer) {
 	z.w = w
@@ -96,15 +96,6 @@ func (z *Writer) Reset(w io.Writer) {
 	z.wroteHeader, z.closed = false, false
 	z.err = nil
 }
-
-// SetSkipIncompressible turns the incompressible-data shortcut of the
-// Writer's compressor on or off (off by default; see
-// flate.Writer.SetSkipIncompressible). It is kept across Reset.
-func (z *Writer) SetSkipIncompressible(on bool) { z.fw.SetSkipIncompressible(on) }
-
-// SkipIncompressible reports whether the incompressible-data shortcut is
-// on (SetSkipIncompressible).
-func (z *Writer) SkipIncompressible() bool { return z.fw.SkipIncompressible() }
 
 // SetSkipIncompressibleMode selects the incompressible-data shortcut of the
 // Writer's compressor (SkipOff by default; see

@@ -68,7 +68,7 @@ func (t *HuffmanTable) UnmarshalBinary(data []byte) error {
 //
 // It applies to inputs of 512 bytes to 64 KiB, compressed without history
 // (Compress, AppendCompress, or a Writer without a dictionary that gets at most
-// 64 KiB, in all or before the first Flush) and with SetSkipIncompressible off; these are
+// 64 KiB, in all or before the first Flush) and with the skip mode SkipOff or SkipFast; these are
 // searched as with SetSmallInputTuning(true), whether that is on or not.
 // Other levels and inputs are unaffected.
 //

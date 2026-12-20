@@ -28,10 +28,8 @@
 + func (c *Compressor) Level() int
 + func (c *Compressor) SetAdaptiveHuffman(on bool)
 + func (c *Compressor) SetHuffmanTable(t *HuffmanTable)
-+ func (c *Compressor) SetSkipIncompressible(on bool)
 + func (c *Compressor) SetSkipIncompressibleMode(m SkipMode)
 + func (c *Compressor) SetSmallInputTuning(on bool)
-+ func (c *Compressor) SkipIncompressible() bool
 + func (c *Compressor) SkipIncompressibleMode() SkipMode
 + func (c *Compressor) SmallInputTuning() bool
 + func (d *Decompressor) AppendDecompress(dst, src []byte, sizeHint int) ([]byte, error)
@@ -46,10 +44,8 @@
 + func (z *Writer) Reset(w io.Writer)
 + func (z *Writer) SetAdaptiveHuffman(on bool)
 + func (z *Writer) SetHuffmanTable(t *HuffmanTable)
-+ func (z *Writer) SetSkipIncompressible(on bool)
 + func (z *Writer) SetSkipIncompressibleMode(m SkipMode)
 + func (z *Writer) SetSmallInputTuning(on bool)
-+ func (z *Writer) SkipIncompressible() bool
 + func (z *Writer) SkipIncompressibleMode() SkipMode
 + func (z *Writer) SmallInputTuning() bool
 + func (z *Writer) Write(p []byte) (int, error)

@@ -23,14 +23,14 @@
 //   - Compressed output is byte-identical to libdeflate's
 //     libdeflate_deflate_compress at the same level (the tests compare every
 //     level against the C library).
-//   - Opt-in (SetSkipIncompressible on a Compressor or Writer, off by
+//   - Opt-in (SetSkipIncompressibleMode on a Compressor or Writer, off by
 //     default): data estimated to be incompressible (random bytes,
 //     already-compressed content) is written as stored blocks without the
 //     match search, many times faster on such data at nearly the same size
-//     (see Compressor.SetSkipIncompressible); the output then differs from
-//     libdeflate's around those ranges only. SetSkipIncompressibleMode's
-//     SkipFast estimates from a sample, faster still, and can store data
-//     that compresses a little (see Compressor.SetSkipIncompressibleMode).
+//     with SkipSafe; the output then differs from libdeflate's around those
+//     ranges only. SkipFast estimates from a sample, faster still, and can
+//     store data that compresses a little (see
+//     Compressor.SetSkipIncompressibleMode).
 //   - Opt-in (SetSmallInputTuning on a Compressor or Writer, off by
 //     default): levels 2..4 compress inputs of at most 64 KiB with hash
 //     tables sized to the input and a search tuned for small inputs, and
@@ -172,10 +172,10 @@
 //	levels 10..12            8.6 MiB
 //	Decompressor              13 KiB
 //
-// SetSkipIncompressible(true) adds about 165 KiB to a Compressor (Writer)
-// the first time it is turned on (compressing still never allocates); it
-// is kept after SetSkipIncompressible(false) and reused if the shortcut is
-// turned on again. SetSkipIncompressibleMode(SkipFast) likewise adds about
+// SetSkipIncompressibleMode(SkipSafe) adds about 165 KiB to a Compressor
+// (Writer) the first time it is turned on (compressing still never
+// allocates); it is kept after SkipOff and reused if the shortcut is
+// turned on again. SkipFast likewise adds about
 // 50 KiB (and both modes about 180 KiB).
 // At level 1, SetSmallInputTuning(true) likewise adds 64 KiB the first time
 // it is turned on, at level 2 256 KiB, at level 3 512 KiB.

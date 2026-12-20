@@ -12,7 +12,7 @@
 // # Compression
 //
 // Compress writes one complete gzip member, byte-identical to libdeflate's
-// libdeflate_gzip_compress at the same level (unless SetSkipIncompressible
+// libdeflate_gzip_compress at the same level (unless SetSkipIncompressibleMode
 // or another opt-in setting is on, see package flate): a 10-byte header with no
 // optional fields (no file name, comment, extra field or header CRC), MTIME
 // 0 (no time stamp), XFL 4 at levels 0 and 1 and 2 at levels 8 and above,

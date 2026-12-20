@@ -77,7 +77,9 @@ func TestWriterDictSkipIncompressible(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			z.SetSkipIncompressible(on)
+			if on {
+				z.SetSkipIncompressibleMode(flate.SkipSafe)
+			}
 			if _, err := z.Write(data); err != nil {
 				t.Fatal(err)
 			}

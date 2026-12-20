@@ -8,6 +8,7 @@ import (
 	"math/rand/v2"
 	"testing"
 
+	"github.com/vahid-sohrabloo/fastcompress/flate"
 	"github.com/vahid-sohrabloo/fastcompress/zlib"
 )
 
@@ -132,7 +133,9 @@ func TestWriterDictSkipIncompressible(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			z.SetSkipIncompressible(on)
+			if on {
+				z.SetSkipIncompressibleMode(flate.SkipSafe)
+			}
 			if _, err := z.Write(data); err != nil {
 				t.Fatal(err)
 			}

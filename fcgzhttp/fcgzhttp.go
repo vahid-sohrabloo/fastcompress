@@ -278,17 +278,6 @@ func GzipSkipIncompressibleMode(m flate.SkipMode) Option {
 	return func(c *config) { c.gzipSkip = m }
 }
 
-// GzipSkipIncompressible selects flate.SkipSafe (true; the default before
-// v0.2.4) or flate.SkipOff (false): see GzipSkipIncompressibleMode.
-func GzipSkipIncompressible(on bool) Option {
-	return func(c *config) {
-		c.gzipSkip = flate.SkipOff
-		if on {
-			c.gzipSkip = flate.SkipSafe
-		}
-	}
-}
-
 // New returns middleware that compresses responses as the package
 // documentation describes. It returns an error for an invalid option: a
 // level or window out of range, a negative MinSize, both codings disabled,
