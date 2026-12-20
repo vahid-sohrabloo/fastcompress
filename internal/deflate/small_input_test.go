@@ -319,6 +319,9 @@ func TestSmallInputSlideSkip(t *testing.T) {
 					t.Fatalf("level %d, match of %d at %d: %v", c.Level(), l, p, err)
 				}
 				for _, asm := range []bool{false, true} {
+					if c.Level() == 2 {
+						break // Compress uses compress_fast2.go; CompressChunk is checked below
+					}
 					var without []byte
 					withDeflateAsm(asm, func() { without = compressAt(t, c, noRepeat) })
 					if len(without)-len(got) < 200 {
