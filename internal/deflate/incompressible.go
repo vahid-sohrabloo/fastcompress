@@ -299,7 +299,14 @@ func (c *Compressor) incompressibleEnd(in []byte, start int) int {
 	s := c.skip
 	inEnd := len(in)
 	if s.runStart <= start && start < s.runEnd {
-		if s.runEnd-start >= skipSegmentLen/2 || s.runEnd == inEnd {
+		// SkipFast's runs can be as short as a piece (but at the end of
+		// the input): one that a look-ahead ended the block before is
+		// stored even if the block's last match reaches into it.
+		rest := skipSegmentLen / 2
+		if s.fast {
+			rest = skipFastMin
+		}
+		if s.runEnd-start >= rest || s.runEnd == inEnd {
 			return s.runEnd
 		}
 		return start // a short rest of a known run: not worth a block

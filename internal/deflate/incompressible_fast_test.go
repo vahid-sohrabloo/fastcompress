@@ -89,15 +89,24 @@ var skipFastSparse = []string{"many-short-matches", "dense-matches", "dense4", "
 
 const skipFastSparseLoss = 25
 
+// skipFastShort are the corpus cases of random bytes whose only repeats are
+// 3-byte matches, which SkipFast's search (of 4-byte matches, the shortest
+// of klauspost/compress's levels 1 to 6) does not see: it may store them
+// whole at every level.
+var skipFastShort = []string{"dense3"}
+
 // On the generated corpus SkipFast stores nothing of the compressible
 // cases, whose output is then the shortcut-off output; what it stores
 // costs at most 3% of it (data that is a little compressible) and the
-// runs' boundary noise, skipFastSparse excepted.
+// runs' boundary noise, skipFastSparse and skipFastShort excepted.
 func TestSkipFastCompressibleIdentical(t *testing.T) {
 	for _, cs := range deflatetest.Cases(testing.Short()) {
-		sparse := false
+		sparse, short := false, false
 		for _, p := range skipFastSparse {
 			sparse = sparse || strings.HasPrefix(cs.Name, p)
+		}
+		for _, p := range skipFastShort {
+			short = short || strings.HasPrefix(cs.Name, p)
 		}
 		for _, l := range fastLevels() {
 			on, st := fastCompress(t, l, false, cs.Data)
@@ -110,7 +119,7 @@ func TestSkipFastCompressibleIdentical(t *testing.T) {
 			}
 			limit := len(off) + st.skipped*3/100 + st.runs*skipRunNoise + 64
 			switch {
-			case sparse && l <= 3:
+			case short || sparse && l <= 3:
 				limit = len(cs.Data) + len(cs.Data)/100 + 64 // stored
 			case sparse:
 				limit = len(off) + len(off)*skipFastSparseLoss/100
