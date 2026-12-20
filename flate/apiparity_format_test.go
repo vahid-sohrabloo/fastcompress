@@ -70,6 +70,16 @@ var apiExtras = map[string]string{
 	"ErrShortBuffer":       "Compress: dst smaller than the compressed data",
 	"ErrInvalidLevel":      "NewCompressor: level outside -1..12",
 	"ErrOutputLimit":       "AppendDecompress: output limit exceeded",
+
+	// SetSkipIncompressibleMode.
+	"Compressor.SetSkipIncompressibleMode": "opt-in: SetSkipIncompressible with a choice of estimate (SkipFast)",
+	"Compressor.SkipIncompressibleMode":    "the SetSkipIncompressibleMode mode",
+	"Writer.SetSkipIncompressibleMode":     "opt-in: SetSkipIncompressible with a choice of estimate (SkipFast)",
+	"Writer.SkipIncompressibleMode":        "the SetSkipIncompressibleMode mode",
+	"SkipMode":                             "the incompressible-data shortcut's mode",
+	"SkipOff":                              "SkipMode: no shortcut",
+	"SkipSafe":                             "SkipMode: the SetSkipIncompressible(true) estimate",
+	"SkipFast":                             "SkipMode: a sampled estimate, faster, can store data that compresses",
 }
 
 // reflectPairs maps each exported function, variable and type of the

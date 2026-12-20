@@ -328,7 +328,8 @@ The whole-buffer API:
 - No allocation per call with reused instances, except when an
   `AppendCompress` / `AppendDecompress` dst lacks the capacity (pool them:
   a level 6 compressor holds about 660 KiB, levels 10..12 about 8.6 MiB,
-  plus about 165 KiB once `SetSkipIncompressible` has been turned on, kept
+  plus about 165 KiB once `SetSkipIncompressible` has been turned on (about
+  50 KiB for `SkipFast`), kept
   and reused if it is turned off and on again, a decompressor 13 KiB); instances are not safe for concurrent use. A
   zero `Compressor` is not usable (use `NewCompressor`); a zero
   `Decompressor` is.
@@ -398,6 +399,24 @@ compressible cases and all 12 Silesia files at levels 1 and 6) the output is
 byte-identical either way; where it does skip, the output can differ from
 libdeflate's in and around the skipped ranges. Leave it off when you need
 libdeflate's exact bytes.
+
+`SetSkipIncompressibleMode(flate.SkipFast)` picks a cheaper estimate: a
+byte histogram of 512 bytes spread over each 64 KiB and a sparse match
+search, as klauspost/compress's fast levels do, so random or
+already-compressed data costs about as much as copying it out. Against
+klauspost/compress at the same level (gzip, one core, AMD EPYC 9454P), on
+random bytes and gzip output of 4 KiB to 16 MiB it is 1.0-3.0x as fast at
+levels 1-6 (up to 47x where klauspost does not skip the data) and 4-20x at
+levels 7-9, which do not skip in klauspost; on JPEG data of 64 KiB to
+16 MiB, 1.0-43x. Its output is the same size as klauspost's there (stored,
+100% of the input). The price is size on two kinds of data, which it
+stores where `SkipSafe` (`SetSkipIncompressible(true)`) compresses them:
+random-looking data with repeats spread thinly over it (more of it at
+levels 1-3, which search like klauspost's levels 1-3; from level 4 on the
+search is denser and its output stays within a few points of
+klauspost's), and data that is only a little compressible (JPEG, deflate
+streams: 0.5-2% larger). Compressible data is compressed as with
+`SkipSafe`.
 
 ### Assembly
 

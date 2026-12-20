@@ -13,6 +13,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/vahid-sohrabloo/fastcompress/flate"
 	pkg "github.com/vahid-sohrabloo/fastcompress/flate"
 )
 
@@ -190,6 +191,81 @@ func TestCompressorSkipIncompressible(t *testing.T) {
 			}
 			if m, err := c.Compress(dst[:n-1], src); err == nil {
 				t.Fatalf("level %d: one byte short gave %d bytes", level, m)
+			}
+		}
+	}
+}
+
+// skipModeSetter is SetSkipIncompressibleMode's methods, which the Writers
+// and Compressors of flate, gzip and zlib all have.
+type skipModeSetter interface {
+	SetSkipIncompressibleMode(m flate.SkipMode)
+	SkipIncompressibleMode() flate.SkipMode
+}
+
+// The modes on the Compressor and the Writer: each reads back (an
+// unknown one as SkipOff), SetSkipIncompressible agrees, every stream
+// decodes, SkipFast stores the random runs (the output is at most a few
+// percent above SkipSafe's), and a Writer keeps the mode across Reset.
+func TestSkipIncompressibleModes(t *testing.T) {
+	data := skipStreamData()
+	for _, level := range []int{1, 6, 9} {
+		c, err := pkg.NewCompressor(level)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var s skipModeSetter = c
+		sizes := map[flate.SkipMode]int{}
+		for _, m := range []flate.SkipMode{flate.SkipFast, flate.SkipSafe, flate.SkipOff, flate.SkipFast + 1, flate.SkipFast} {
+			s.SetSkipIncompressibleMode(m)
+			want := m
+			if m > flate.SkipFast {
+				want = flate.SkipOff
+			}
+			if got := s.SkipIncompressibleMode(); got != want {
+				t.Fatalf("level %d: SetSkipIncompressibleMode(%d): mode %d", level, m, got)
+			}
+			if on := c.SkipIncompressible(); on != (want != flate.SkipOff) {
+				t.Fatalf("level %d mode %d: SkipIncompressible() = %v", level, want, on)
+			}
+			dst := make([]byte, c.CompressBound(len(data)))
+			n, err := c.Compress(dst, data)
+			if err != nil {
+				t.Fatalf("level %d mode %d: %v", level, want, err)
+			}
+			checkStream(t, dst[:n], data, false)
+			sizes[want] = n
+		}
+		if sizes[flate.SkipFast] > sizes[flate.SkipSafe]+sizes[flate.SkipSafe]/50 {
+			t.Fatalf("level %d: %d bytes with SkipFast, %d with SkipSafe", level, sizes[flate.SkipFast], sizes[flate.SkipSafe])
+		}
+		c.SetSkipIncompressible(true)
+		if s.SkipIncompressibleMode() != flate.SkipSafe {
+			t.Fatalf("level %d: SetSkipIncompressible(true): mode %d", level, s.SkipIncompressibleMode())
+		}
+
+		var b bytes.Buffer
+		z := mustWriter(t, &b, level)
+		zs := z.(skipModeSetter)
+		if zs.SkipIncompressibleMode() != flate.SkipOff {
+			t.Fatalf("level %d: a new Writer's mode is %d", level, zs.SkipIncompressibleMode())
+		}
+		zs.SetSkipIncompressibleMode(flate.SkipFast)
+		for range 2 {
+			b.Reset()
+			if _, err := z.Write(data); err != nil {
+				t.Fatal(err)
+			}
+			if err := z.Close(); err != nil {
+				t.Fatal(err)
+			}
+			checkStream(t, b.Bytes(), data, false)
+			if b.Len() > sizes[flate.SkipFast]+sizes[flate.SkipFast]/50 {
+				t.Fatalf("level %d: Writer with SkipFast: %d bytes, the Compressor's %d", level, b.Len(), sizes[flate.SkipFast])
+			}
+			z.Reset(&b)
+			if zs.SkipIncompressibleMode() != flate.SkipFast {
+				t.Fatalf("level %d: Reset changed the mode to %d", level, zs.SkipIncompressibleMode())
 			}
 		}
 	}

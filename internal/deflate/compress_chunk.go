@@ -75,8 +75,7 @@ func (c *Compressor) CompressChunk(dst, history, src []byte, final bool) int {
 	// The capacity is clamped so that the matchfinders' bounded loads
 	// (loadLE32) cannot read past the input.
 	c.resetSkip() // not in C (SetSkipIncompressible)
-	c.impl(c, in[:len(in):len(in)], os)
-	c.clearMatchfinder(in) // not in C (matchfinder_clear.go)
+	c.runImpl(in[:len(in):len(in)], os)
 
 	n := c.finishChunk(final)
 	os.out = nil
