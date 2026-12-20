@@ -9,8 +9,9 @@ import (
 // Huffman tables (which stop the symbol counting), across the sequence
 // store filling up (fsWords) and the segments of a large input.
 func TestFsLoopAsmEquiv(t *testing.T) {
+	// (Inputs above smallInputMax use the hash of 6 bytes, fsLoop6Asm.)
 	ins := append(fsInputs(), jsonLike(5, 300000), fsWords(6, 200000), randData(7, 100000),
-		append(fsWords(8, 70000), jsonLike(9, 70000)...))
+		append(fsWords(8, 70000), jsonLike(9, 70000)...), f2Words(10, 200000), structuredInput(11, 150000))
 	var samples [][]byte
 	for i := range 20 {
 		samples = append(samples, jsonLike(uint64(100+i), 3000))

@@ -270,6 +270,21 @@ func TestFastestSmallGoldenSizes(t *testing.T) {
 	}
 }
 
+// Inputs above smallInputMax take the hash of 6 bytes: their sizes. The hash
+// of 4 bytes gives other (larger) ones: 26346, 13189, 79964 and 42928.
+func TestFastestSmallGoldenSizesLarge(t *testing.T) {
+	c := fsCompressor(t)
+	var got []int
+	for i, n := range []int{smallInputMax + 1, 200000} {
+		got = append(got, len(compressAt(t, c, jsonLike(uint64(700+i), n))),
+			len(compressAt(t, c, structuredInput(uint64(800+i), n))))
+	}
+	want := []int{25074, 12579, 75477, 40493}
+	if !slices.Equal(got, want) {
+		t.Fatalf("sizes %v, want %v", got, want)
+	}
+}
+
 // An input whose fastSeqStoreLength-th match ends at the end of the input:
 // the sequence store is then full exactly at the end, and the input is one
 // final block with all of them (not followed by an empty block). Too small

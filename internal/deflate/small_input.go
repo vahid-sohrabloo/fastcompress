@@ -43,8 +43,8 @@
 // at level 3 on the JSON corpus of the benchmarks up to 16 KiB, the same at
 // 16-64 KiB); at level 1 see above.
 // Larger inputs at levels 2..4, levels 0 and 5..12 and HuffmanOnly are
-// unaffected. A larger input at level 1 takes the same search, with 10-17%
-// more output on JSON than without the tuning; with history, with
+// unaffected. A larger input at level 1 takes the same search (with a hash
+// of 6 bytes), with 9-14% more output on JSON than without the tuning; with history, with
 // SetSkipIncompressible or as the first of several chunks it is compressed
 // as without the tuning.
 //

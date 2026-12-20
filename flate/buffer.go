@@ -163,8 +163,9 @@ func (c *Compressor) SkipIncompressibleMode() SkipMode { return c.c.SkipIncompre
 // hash-table probe per position, skipping ahead over data without
 // matches. On 1-64 KiB JSON it is about 1.2-1.9x as fast as level 1
 // without the tuning (1.4-2.3x as fast as level 3 with it) for 2-5.5%
-// more output. On larger JSON it is about 1.4x as fast, for 10-17% more
-// output. The first SetSmallInputTuning(true) at level 1 allocates
+// more output. Above 64 KiB its hash covers 6 bytes instead of 4 (longer
+// matches): on 1-16 MiB of JSON it is about 7x as fast, for 9-14% more
+// output (on plain text 0.9x as fast, for 3% more). The first SetSmallInputTuning(true) at level 1 allocates
 // its 64 KiB table. Other level 1 inputs (with history or
 // SetSkipIncompressible) of at most 64 KiB use a hash table sized to the
 // input (up to 8 KiB) instead of libdeflate's 128 KiB one.

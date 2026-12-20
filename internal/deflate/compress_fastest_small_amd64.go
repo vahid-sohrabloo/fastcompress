@@ -28,6 +28,8 @@ const (
 	_ = uint(unsafe.Offsetof(fsLoopState{}.mode)-48) + uint(48-unsafe.Offsetof(fsLoopState{}.mode))
 	_ = uint(unsafe.Offsetof(fsLoopState{}.ret)-56) + uint(56-unsafe.Offsetof(fsLoopState{}.ret))
 	_ = uint(fsOrder-14) + uint(14-fsOrder)
+	_ = uint(fsHashMul4-2654435761) + uint(2654435761-fsHashMul4)
+	_ = uint(fsHashMul6-227718039650203) + uint(227718039650203-fsHashMul6)
 	_ = uint(fsSkipLog-5) + uint(5-fsSkipLog)
 	_ = uint(fastSeqStoreLength-8192) + uint(8192-fastSeqStoreLength)
 	_ = uint(unsafe.Offsetof(deflateFreqs{}.offset)-1152) + uint(1152-unsafe.Offsetof(deflateFreqs{}.offset))
@@ -38,3 +40,8 @@ const (
 //
 //go:noescape
 func fsLoopAsm(tbl *[1 << fsOrder]uint32, freqs *deflateFreqs, seqs *deflateSequence, in []byte, st *fsLoopState)
+
+// fsLoop6Asm is fsLoopAsm with the hash of 6 bytes (st.wide).
+//
+//go:noescape
+func fsLoop6Asm(tbl *[1 << fsOrder]uint32, freqs *deflateFreqs, seqs *deflateSequence, in []byte, st *fsLoopState)

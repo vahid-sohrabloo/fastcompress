@@ -6,9 +6,12 @@
 // runImpl, and this search stores incompressible blocks itself). It is a faster, simpler search than libdeflate's
 // level 1, in the style of klauspost/compress's fast flate levels:
 //
-//   - One table of 1 << fsOrder positions, indexed by a hash of 4 bytes: one
-//     probe per position and no chains. Two positions are searched from each
-//     8-byte load.
+//   - One table of 1 << fsOrder positions, indexed by a hash of 4 bytes (6
+//     above smallInputMax): one probe per position and no chains. Two
+//     positions are searched from each 8-byte load. On single JSON documents
+//     of up to 64 KiB the hash of 6 bytes gave 0.3-1 points more output
+//     (fewer short matches); above, 1-14% less (JSON, the Silesia corpus),
+//     at least as fast.
 //   - After a miss the search advances 2 + (bytes since the last match) >>
 //     fsSkipLog positions, so that a long stretch without matches is crossed
 //     quickly (its bytes are output as literals).
@@ -118,6 +121,20 @@ func fsLimit(begin, n int) int {
 	return n - fsInputMargin
 }
 
+// fsHashMul4 and fsHashMul6 are the multipliers of fsHashW for 4 bytes
+// (shift 32: the same index as fsHash) and 6 bytes (shift 16).
+const (
+	fsHashMul4 = 2654435761
+	fsHashMul6 = 227718039650203
+)
+
+// fsHashW returns the table index of the 8-sh/8 bytes in the low bits of u:
+// fsHash for sh 32 and mul fsHashMul4, a hash of 6 bytes for sh 16 and mul
+// fsHashMul6.
+func fsHashW(u uint64, sh uint, mul uint64) uint32 {
+	return uint32(((u << (sh & 63)) * mul) >> (64 - fsOrder))
+}
+
 // fsHash returns the table index of the 4 bytes in the low bits of u.
 func fsHash(u uint64) uint32 {
 	return (uint32(u) * 2654435761) >> (32 - fsOrder)
@@ -152,6 +169,7 @@ type fsLoopState struct {
 	count                             uint32 // 1: count the symbols
 	mode                              int    // 0: search from s; 1: s is the end of a match
 	ret                               int    // 1: the sequence store is full; 0: the segment ended
+	wide                              uint32 // 1: the hash of 6 bytes
 }
 
 // deflateCompressFastestSmall compresses in (len(in) >= fsMinInput) as
@@ -177,6 +195,12 @@ func deflateCompressFastestSmall(c *Compressor, in []byte, os *outputBitstream) 
 	}
 	matched := 0             // bytes of the block covered by matches
 	count := !huff.useNext() // whether the search counts the symbols
+	// The hash: of 4 bytes up to smallInputMax, of 6 above (longer matches
+	// on larger inputs, fewer on small ones; see the comment above).
+	sh, mul, wide := uint(32), uint64(fsHashMul4), uint32(0)
+	if len(in) > smallInputMax {
+		sh, mul, wide = 16, fsHashMul6, 1
+	}
 	blockBegin, nextEmit, s := 0, 0, 0
 	// The input is searched in segments that end at sLimit (constant in the
 	// search loop, which is faster than a limit that follows the blocks).
@@ -186,13 +210,17 @@ func deflateCompressFastestSmall(c *Compressor, in []byte, os *outputBitstream) 
 			// The loop "outer" below in assembly; it returns at the end of
 			// the segment, or when the sequence store is full (the block
 			// then ends as below, and it goes on after the match).
-			st := fsLoopState{s: s, nextEmit: nextEmit, seq: seq, matched: matched, sLimit: sLimit, base: base}
+			st := fsLoopState{s: s, nextEmit: nextEmit, seq: seq, matched: matched, sLimit: sLimit, base: base, wide: wide}
 			for {
 				st.count = 0
 				if count {
 					st.count = 1
 				}
-				fsLoopAsm(tbl, &c.freqs, &seqs[0], in, &st)
+				if wide != 0 {
+					fsLoop6Asm(tbl, &c.freqs, &seqs[0], in, &st)
+				} else {
+					fsLoopAsm(tbl, &c.freqs, &seqs[0], in, &st)
+				}
 				if st.ret == 0 {
 					break
 				}
@@ -213,14 +241,14 @@ func deflateCompressFastestSmall(c *Compressor, in []byte, os *outputBitstream) 
 				// Search for a match at s or s+1, then further on.
 				var t int
 				for {
-					h := fsHash(cv)
+					h := fsHashW(cv, sh, mul)
 					rel := tbl[h] - base
 					tbl[h] = base + uint32(s)
 					if t = int(rel); fsValid(s, rel) && uint32(cv) == loadLE32(in, t) {
 						break
 					}
 					s1 := s + 1
-					h = fsHash(cv >> 8)
+					h = fsHashW(cv>>8, sh, mul)
 					rel = tbl[h] - base
 					tbl[h] = base + uint32(s1)
 					if t = int(rel); fsValid(s1, rel) && uint32(cv>>8) == loadLE32(in, t) {
@@ -297,10 +325,10 @@ func deflateCompressFastestSmall(c *Compressor, in []byte, os *outputBitstream) 
 					// Insert the last two positions of the match, and look for a
 					// match at s.
 					x := loadLE64(in, s-2)
-					tbl[fsHash(x)] = base + uint32(s-2)
-					tbl[fsHash(x>>8)] = base + uint32(s-1)
+					tbl[fsHashW(x, sh, mul)] = base + uint32(s-2)
+					tbl[fsHashW(x>>8, sh, mul)] = base + uint32(s-1)
 					cv = x >> 16
-					h := fsHash(cv)
+					h := fsHashW(cv, sh, mul)
 					rel := tbl[h] - base
 					tbl[h] = base + uint32(s)
 					if t = int(rel); !fsValid(s, rel) || uint32(cv) != loadLE32(in, t) {
