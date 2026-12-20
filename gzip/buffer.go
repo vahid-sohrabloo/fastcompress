@@ -67,7 +67,7 @@ func CompressBound(n int) int {
 // MTIME 0, OS 255 "unknown", XFL from the level), the raw DEFLATE data of
 // package flate, then the CRC-32 and the size modulo 2^32. Its output is
 // byte-identical to libdeflate v1.26's libdeflate_gzip_compress at the same
-// level (unless SetSkipIncompressible, SetSmallInputTuning, SetHuffmanTable
+// level (unless SetSkipIncompressibleMode, SetSmallInputTuning, SetHuffmanTable
 // or SetAdaptiveHuffman is on).
 //
 // The zero value is not usable (its methods panic); create Compressors
@@ -97,8 +97,8 @@ func NewCompressor(level int) (*Compressor, error) {
 // with DefaultCompression, else the level it was created with.
 func (c *Compressor) Level() int { return c.c.Level() }
 
-// SetSkipIncompressible turns the incompressible-data shortcut on or off
-// (off by default). With it on, data that a cheap estimate (byte
+// SetSkipIncompressibleMode selects the incompressible-data shortcut
+// (flate.SkipOff by default). With SkipSafe, data that a cheap estimate (byte
 // histograms and a sampled repeat count) deems incompressible, such as
 // random bytes or already-compressed images, video and archives, is
 // written as stored blocks without libdeflate's match search: many times
@@ -109,15 +109,8 @@ func (c *Compressor) Level() int { return c.c.Level() }
 // around those ranges (it still decodes with any DEFLATE decoder); on data
 // with no such range it is byte-identical either way. Level 0 is
 // unaffected.
-func (c *Compressor) SetSkipIncompressible(on bool) { c.c.SetSkipIncompressible(on) }
-
-// SkipIncompressible reports whether the incompressible-data shortcut is
-// on (SetSkipIncompressible).
-func (c *Compressor) SkipIncompressible() bool { return c.c.SkipIncompressible() }
-
-// SetSkipIncompressibleMode selects the incompressible-data shortcut:
-// flate.SkipOff (the default), flate.SkipSafe (the same as
-// SetSkipIncompressible(true)) or flate.SkipFast. SkipFast decides from a sample of the data (a byte
+//
+// SkipFast decides from a sample of the data (a byte
 // histogram of 512 bytes spread over each 64 KiB and a sparse match search,
 // as klauspost/compress's fast levels do), so random or already-compressed
 // data costs about as much as copying it out: on random data 15-40x as
@@ -141,7 +134,7 @@ func (c *Compressor) SkipIncompressibleMode() flate.SkipMode { return c.c.SkipIn
 //
 // Level 1 compresses such an input, when it has no history (Compress,
 // AppendCompress, or a Writer as its SetSmallInputTuning describes) and
-// SetSkipIncompressible is off, with a different, simpler search: one
+// the skip mode is SkipOff or SkipFast, with a different, simpler search: one
 // hash-table probe per position, skipping ahead over data without
 // matches. On 1-64 KiB JSON it is about 1.2-1.9x as fast as level 1
 // without the tuning (1.4-2.3x as fast as level 3 with it) for 2-5.5%
@@ -149,7 +142,7 @@ func (c *Compressor) SkipIncompressibleMode() flate.SkipMode { return c.c.SkipIn
 // matches): on 1-16 MiB of JSON it is about 7x as fast, for 9-14% more
 // output (on plain text 0.9x as fast, for 3% more). The first SetSmallInputTuning(true) at level 1 allocates
 // its 64 KiB table. Other level 1 inputs (with history or
-// SetSkipIncompressible) of at most 64 KiB use a hash table sized to the
+// SkipSafe) of at most 64 KiB use a hash table sized to the
 // input (up to 8 KiB) instead of libdeflate's 128 KiB one.
 //
 // At level 1 a block of random-looking bytes with hardly any matches (data

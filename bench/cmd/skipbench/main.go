@@ -1,5 +1,5 @@
 // Command skipbench measures the gzip compression speed and size of the
-// incompressible-data shortcut (gzip.Compressor.SetSkipIncompressible):
+// incompressible-data shortcut (gzip.Compressor.SetSkipIncompressibleMode with flate.SkipSafe):
 // ours with it off (libdeflate's code, the default), ours with it on, and
 // the standard library's compress/gzip, on generated inputs (random bytes
 // as in the 1 MiB external benchmark, a random 30 KiB chunk repeated, and
@@ -27,6 +27,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/vahid-sohrabloo/fastcompress/flate"
 	"github.com/vahid-sohrabloo/fastcompress/gzip"
 )
 
@@ -128,7 +129,9 @@ func measureOurs(src []byte, level int, on bool, window time.Duration, iters int
 	if err != nil {
 		fatal(err)
 	}
-	c.SetSkipIncompressible(on)
+	if on {
+		c.SetSkipIncompressibleMode(flate.SkipSafe)
+	}
 	dst := make([]byte, c.CompressBound(len(src)))
 	n, err := c.Compress(dst, src)
 	if err != nil {

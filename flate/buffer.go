@@ -71,7 +71,7 @@ func CompressBound(n int) int {
 // A Compressor compresses whole buffers to raw DEFLATE (RFC 1951) at one
 // level. Its output is byte-identical to libdeflate v1.26's
 // libdeflate_deflate_compress at the same level (unless
-// SetSkipIncompressible, SetSmallInputTuning, SetHuffmanTable or
+// SetSkipIncompressibleMode, SetSmallInputTuning, SetHuffmanTable or
 // SetAdaptiveHuffman is on).
 //
 // The zero value is not usable (its methods panic); create Compressors
@@ -108,15 +108,15 @@ type SkipMode = deflate.SkipMode
 const (
 	// SkipOff: no shortcut (the default).
 	SkipOff = deflate.SkipOff
-	// SkipSafe: the shortcut of SetSkipIncompressible(true).
+	// SkipSafe: a full estimate of each block.
 	SkipSafe = deflate.SkipSafe
 	// SkipFast: a sampled estimate, faster on incompressible data, that
 	// can store data SkipSafe would compress.
 	SkipFast = deflate.SkipFast
 )
 
-// SetSkipIncompressible turns the incompressible-data shortcut on or off
-// (off by default). With it on, data that a cheap estimate (byte
+// SetSkipIncompressibleMode selects the incompressible-data shortcut
+// (SkipOff by default). With SkipSafe, data that a cheap estimate (byte
 // histograms and a sampled repeat count) deems incompressible, such as
 // random bytes or already-compressed images, video and archives, is
 // written as stored blocks without libdeflate's match search: many times
@@ -127,15 +127,8 @@ const (
 // around those ranges (it still decodes with any DEFLATE decoder); on data
 // with no such range it is byte-identical either way. Level 0 is
 // unaffected.
-func (c *Compressor) SetSkipIncompressible(on bool) { c.c.SetSkipIncompressible(on) }
-
-// SkipIncompressible reports whether the incompressible-data shortcut is
-// on (SetSkipIncompressible).
-func (c *Compressor) SkipIncompressible() bool { return c.c.SkipIncompressible() }
-
-// SetSkipIncompressibleMode selects the incompressible-data shortcut:
-// SkipOff (the default), SkipSafe (the same as SetSkipIncompressible(true))
-// or SkipFast. SkipFast decides from a sample of the data (a byte
+//
+// SkipFast decides from a sample of the data (a byte
 // histogram of 512 bytes spread over each 64 KiB and a sparse match search,
 // as klauspost/compress's fast levels do), so random or already-compressed
 // data costs about as much as copying it out: on random data 15-40x as
@@ -159,7 +152,7 @@ func (c *Compressor) SkipIncompressibleMode() SkipMode { return c.c.SkipIncompre
 //
 // Level 1 compresses such an input, when it has no history (Compress,
 // AppendCompress, or a Writer as its SetSmallInputTuning describes) and
-// SetSkipIncompressible is off, with a different, simpler search: one
+// the skip mode is SkipOff or SkipFast, with a different, simpler search: one
 // hash-table probe per position, skipping ahead over data without
 // matches. On 1-64 KiB JSON it is about 1.2-1.9x as fast as level 1
 // without the tuning (1.4-2.3x as fast as level 3 with it) for 2-5.5%
@@ -167,7 +160,7 @@ func (c *Compressor) SkipIncompressibleMode() SkipMode { return c.c.SkipIncompre
 // matches): on 1-16 MiB of JSON it is about 7x as fast, for 9-14% more
 // output (on plain text 0.9x as fast, for 3% more). The first SetSmallInputTuning(true) at level 1 allocates
 // its 64 KiB table. Other level 1 inputs (with history or
-// SetSkipIncompressible) of at most 64 KiB use a hash table sized to the
+// SkipSafe) of at most 64 KiB use a hash table sized to the
 // input (up to 8 KiB) instead of libdeflate's 128 KiB one.
 //
 // At level 1 a block of random-looking bytes with hardly any matches (data
