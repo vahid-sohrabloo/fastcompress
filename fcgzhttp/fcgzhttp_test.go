@@ -18,6 +18,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/vahid-sohrabloo/fastcompress/flate"
 	"github.com/vahid-sohrabloo/fastcompress/gzip"
 	"github.com/vahid-sohrabloo/fastcompress/zstd"
 )
@@ -75,20 +76,20 @@ func decode(t *testing.T, enc string, body []byte) []byte {
 }
 
 // gzipRef is the middleware's default gzip output: a gzip.Writer at level
-// with the incompressible-data shortcut on.
+// with the incompressible-data shortcut SkipFast.
 func gzipRef(t *testing.T, level int, data []byte) []byte {
 	t.Helper()
-	return gzipRefSkip(t, level, true, data)
+	return gzipRefSkip(t, level, flate.SkipFast, data)
 }
 
-func gzipRefSkip(t *testing.T, level int, skip bool, data []byte) []byte {
+func gzipRefSkip(t *testing.T, level int, skip flate.SkipMode, data []byte) []byte {
 	t.Helper()
 	var b bytes.Buffer
 	gw, err := gzip.NewWriterLevel(&b, level)
 	if err != nil {
 		t.Fatal(err)
 	}
-	gw.SetSkipIncompressible(skip)
+	gw.SetSkipIncompressibleMode(skip)
 	if _, err := gw.Write(data); err != nil {
 		t.Fatal(err)
 	}
@@ -201,7 +202,7 @@ func TestSameAsNewWriter(t *testing.T) {
 		want := gzipRef(t, level, payload)
 		for round := range 3 {
 			var got bytes.Buffer
-			w := newGzipWriter(&got, level, true)
+			w := newGzipWriter(&got, level, flate.SkipFast)
 			w.Write(payload)
 			if err := w.Close(); err != nil {
 				t.Fatal(err)
@@ -238,18 +239,18 @@ func (failWriter) Write([]byte) (int, error) { return 0, io.ErrClosedPipe }
 // the bytes of a new one.
 func TestReuseAfterErrorOrAbort(t *testing.T) {
 	for range 3 {
-		for _, e := range []encoder{newGzipWriter(failWriter{}, 6, true), defaultZstd.get(failWriter{}, 3)} {
+		for _, e := range []encoder{newGzipWriter(failWriter{}, 6, flate.SkipFast), defaultZstd.get(failWriter{}, 3)} {
 			e.Write(payload)
 			e.Flush()
 			e.Close()
 		}
-		for _, e := range []encoder{newGzipWriter(io.Discard, 6, true), defaultZstd.get(io.Discard, 3)} {
+		for _, e := range []encoder{newGzipWriter(io.Discard, 6, flate.SkipFast), defaultZstd.get(io.Discard, 3)} {
 			e.Write(payload[:len(payload)/2])
 			e.abort()
 		}
 	}
 	var got bytes.Buffer
-	g := newGzipWriter(&got, 6, true)
+	g := newGzipWriter(&got, 6, flate.SkipFast)
 	g.Write(payload)
 	if err := g.Close(); err != nil {
 		t.Fatal(err)
@@ -269,7 +270,7 @@ func TestReuseAfterErrorOrAbort(t *testing.T) {
 }
 
 func TestUseAfterClose(t *testing.T) {
-	for _, w := range []encoder{newGzipWriter(io.Discard, 1, true), defaultZstd.get(io.Discard, 1)} {
+	for _, w := range []encoder{newGzipWriter(io.Discard, 1, flate.SkipFast), defaultZstd.get(io.Discard, 1)} {
 		if err := w.Close(); err != nil {
 			t.Fatal(err)
 		}
@@ -961,6 +962,7 @@ func TestNewErrors(t *testing.T) {
 		"bad wildcard":        {ExceptContentTypes([]string{"*/html"})},
 		"empty subtype":       {ExceptContentTypes([]string{"text/"})},
 		"space in media type": {ContentTypes([]string{"text /html"})},
+		"skip mode 3":         {GzipSkipIncompressibleMode(flate.SkipFast + 1)},
 	} {
 		if _, err := New(opts...); err == nil {
 			t.Errorf("%s: no error", name)
@@ -1668,10 +1670,10 @@ func TestEmptyFirstWriteFixesHeader(t *testing.T) {
 	}
 }
 
-// The gzip encoder's incompressible-data shortcut is on by default and
-// GzipSkipIncompressible(false) turns it off. Both configurations take
-// writers from the same pools, so requests alternate between them; each
-// response matches a gzip.Writer with its own setting.
+// The gzip encoder's incompressible-data shortcut is SkipFast by default;
+// GzipSkipIncompressibleMode and GzipSkipIncompressible select the others.
+// All configurations take writers from the same pools, so requests cycle
+// through them; each response matches a gzip.Writer with its own setting.
 func TestGzipSkipIncompressible(t *testing.T) {
 	// Text, a random run, then text: the skipped run moves the block
 	// boundaries, so the two settings give different bytes.
@@ -1688,30 +1690,40 @@ func TestGzipSkipIncompressible(t *testing.T) {
 	h := handlerOf("application/octet-stream", mixed)
 	// DefaultCompression is the level New uses without GzipLevel.
 	for _, level := range []int{gzip.DefaultCompression, 1, 6} {
-		on, off := gzipRefSkip(t, level, true, mixed), gzipRefSkip(t, level, false, mixed)
-		if bytes.Equal(on, off) {
-			t.Fatalf("level %d: the shortcut does not change this input", level)
+		fast, safe, off := gzipRefSkip(t, level, flate.SkipFast, mixed), gzipRefSkip(t, level, flate.SkipSafe, mixed), gzipRefSkip(t, level, flate.SkipOff, mixed)
+		if bytes.Equal(fast, off) || bytes.Equal(safe, off) || bytes.Equal(fast, safe) {
+			t.Fatalf("level %d: the modes do not all differ on this input", level)
 		}
 		opts := []Option{DisableZstd()}
 		if level != gzip.DefaultCompression {
 			opts = append(opts, GzipLevel(level))
 		}
-		def, err := New(opts...)
-		if err != nil {
-			t.Fatal(err)
+		type cfg struct {
+			name string
+			opt  []Option
+			want []byte
 		}
-		noSkip, err := New(append(opts, GzipSkipIncompressible(false))...)
-		if err != nil {
-			t.Fatal(err)
+		cfgs := []cfg{
+			{"default", nil, fast},
+			{"GzipSkipIncompressible(false)", []Option{GzipSkipIncompressible(false)}, off},
+			{"GzipSkipIncompressible(true)", []Option{GzipSkipIncompressible(true)}, safe},
+			{"GzipSkipIncompressibleMode(SkipFast)", []Option{GzipSkipIncompressibleMode(flate.SkipFast)}, fast},
+			{"GzipSkipIncompressibleMode(SkipSafe)", []Option{GzipSkipIncompressibleMode(flate.SkipSafe)}, safe},
+			{"GzipSkipIncompressibleMode(SkipOff)", []Option{GzipSkipIncompressibleMode(flate.SkipOff)}, off},
 		}
-		for i := range 4 {
-			wrap, want, name := def, on, "default"
-			if i%2 == 1 {
-				wrap, want, name = noSkip, off, "GzipSkipIncompressible(false)"
+		wraps := make([]func(http.Handler) http.Handler, len(cfgs))
+		for i, c := range cfgs {
+			w, err := New(append(append([]Option(nil), opts...), c.opt...)...)
+			if err != nil {
+				t.Fatal(err)
 			}
-			rec := do(wrap(h), "GET", "gzip")
-			if rec.Header().Get("Content-Encoding") != "gzip" || !bytes.Equal(rec.Body.Bytes(), want) {
-				t.Errorf("level %d %s (request %d): %d bytes, Content-Encoding %q; want %d bytes", level, name, i, rec.Body.Len(), rec.Header().Get("Content-Encoding"), len(want))
+			wraps[i] = w
+		}
+		for i := range 2 * len(cfgs) {
+			c := cfgs[i%len(cfgs)]
+			rec := do(wraps[i%len(cfgs)](h), "GET", "gzip")
+			if rec.Header().Get("Content-Encoding") != "gzip" || !bytes.Equal(rec.Body.Bytes(), c.want) {
+				t.Errorf("level %d %s (request %d): %d bytes, Content-Encoding %q; want %d bytes", level, c.name, i, rec.Body.Len(), rec.Header().Get("Content-Encoding"), len(c.want))
 			}
 		}
 	}
@@ -1722,7 +1734,7 @@ func TestGzipSkipIncompressible(t *testing.T) {
 func TestGzipSkipIncompressibleNoEffectLevels(t *testing.T) {
 	for _, level := range []int{gzip.NoCompression, gzip.HuffmanOnly} {
 		var got bytes.Buffer
-		w := newGzipWriter(&got, level, true)
+		w := newGzipWriter(&got, level, flate.SkipFast)
 		if w.w.SkipIncompressible() {
 			t.Errorf("level %d: the shortcut was turned on", level)
 		}
@@ -1732,7 +1744,7 @@ func TestGzipSkipIncompressibleNoEffectLevels(t *testing.T) {
 		if err := w.Close(); err != nil {
 			t.Fatal(err)
 		}
-		if !bytes.Equal(got.Bytes(), gzipRefSkip(t, level, false, payload)) {
+		if !bytes.Equal(got.Bytes(), gzipRefSkip(t, level, flate.SkipOff, payload)) {
 			t.Errorf("level %d: output differs from a plain writer's", level)
 		}
 	}

@@ -129,8 +129,9 @@
 // returns, also when it panics. The output is the same as a new gzip.Writer
 // or zstd.Encoder at that level, which compresses on the calling goroutine
 // (zstd.WithEncoderConcurrency(1)), except that the gzip encoder skips the
-// match search on data that does not compress (GzipSkipIncompressible, on
-// by default), which costs up to about 165 KiB more per gzip encoder.
+// match search on data that does not compress (GzipSkipIncompressibleMode,
+// flate.SkipFast by default), which costs about 50 KiB more per gzip
+// encoder (165 KiB with flate.SkipSafe).
 //
 // Version 0.2.0 replaced the v0.1 adapter for
 // github.com/klauspost/compress/gzhttp (the Gzip and Zstd factories) with
@@ -148,6 +149,7 @@ import (
 	"strings"
 	"sync"
 
+	"github.com/vahid-sohrabloo/fastcompress/flate"
 	"github.com/vahid-sohrabloo/fastcompress/gzip"
 	"github.com/vahid-sohrabloo/fastcompress/zstd"
 )
@@ -189,7 +191,7 @@ type config struct {
 	types      []string // patterns as given; validated by New
 	allow      bool     // types is an allow list, not an except list
 	preferZstd bool
-	gzipSkip   bool
+	gzipSkip   flate.SkipMode
 
 	patterns []mediaPattern
 	zstd     *zstdPools
@@ -258,17 +260,34 @@ func ExceptContentTypes(types []string) Option {
 // accepts both with the same q-value.
 func PreferZstd(prefer bool) Option { return func(c *config) { c.preferZstd = prefer } }
 
-// GzipSkipIncompressible turns the gzip encoder's incompressible-data
-// shortcut on (true, the default) or off (gzip.Writer.SetSkipIncompressible).
-// With it on, parts of a body that do not compress (random bytes, or
-// already-compressed data under a Content-Type that is not excepted) are
-// sent as stored blocks without the match search: random data compresses
-// about 8 times faster at level 6, while a body with nothing incompressible
-// in it comes out the same.
+// GzipSkipIncompressibleMode selects the gzip encoder's incompressible-data
+// shortcut (gzip.Writer.SetSkipIncompressibleMode): flate.SkipFast (the
+// default), flate.SkipSafe or flate.SkipOff. With it on, parts of a body
+// that do not compress (random bytes, or already-compressed data under a
+// Content-Type that is not excepted) are sent as stored blocks without the
+// match search. At level 6 SkipFast compresses random data about 20-55
+// times faster than with the shortcut off, and 7-20 times faster than
+// SkipSafe; on a body with nothing incompressible in it all three give the
+// same output, at the same speed. SkipFast decides from a sample, so it can
+// store data that only just compresses (already-compressed data such as
+// JPEG: 0.5-2% larger than SkipSafe's output); SkipSafe reads all of it.
 // Where it skips, the output can differ from libdeflate's in and around
-// the skipped ranges; turn it off for libdeflate's exact bytes. It has no
+// the skipped ranges; SkipOff gives libdeflate's exact bytes. It has no
 // effect at NoCompression and HuffmanOnly.
-func GzipSkipIncompressible(on bool) Option { return func(c *config) { c.gzipSkip = on } }
+func GzipSkipIncompressibleMode(m flate.SkipMode) Option {
+	return func(c *config) { c.gzipSkip = m }
+}
+
+// GzipSkipIncompressible selects flate.SkipSafe (true; the default before
+// v0.2.4) or flate.SkipOff (false): see GzipSkipIncompressibleMode.
+func GzipSkipIncompressible(on bool) Option {
+	return func(c *config) {
+		c.gzipSkip = flate.SkipOff
+		if on {
+			c.gzipSkip = flate.SkipSafe
+		}
+	}
+}
 
 // New returns middleware that compresses responses as the package
 // documentation describes. It returns an error for an invalid option: a
@@ -281,7 +300,7 @@ func New(opts ...Option) (func(http.Handler) http.Handler, error) {
 		minSize:    defaultMinSize,
 		types:      defaultExcept,
 		preferZstd: true,
-		gzipSkip:   true,
+		gzipSkip:   flate.SkipFast,
 	}
 	for _, o := range opts {
 		o(c)
@@ -291,6 +310,9 @@ func New(opts ...Option) (func(http.Handler) http.Handler, error) {
 	}
 	if c.gzipLevel < GzipMinLevel || c.gzipLevel > GzipMaxLevel {
 		return nil, fmt.Errorf("fcgzhttp: gzip level %d is not from %d to %d", c.gzipLevel, GzipMinLevel, GzipMaxLevel)
+	}
+	if c.gzipSkip > flate.SkipFast {
+		return nil, fmt.Errorf("fcgzhttp: gzip skip mode %d is not flate.SkipOff, SkipSafe or SkipFast", c.gzipSkip)
 	}
 	if c.zstdLevel < ZstdMinLevel || c.zstdLevel > ZstdMaxLevel {
 		return nil, fmt.Errorf("fcgzhttp: zstd level %d is not from %d to %d", c.zstdLevel, ZstdMinLevel, ZstdMaxLevel)
@@ -1117,7 +1139,7 @@ type gzipWriter struct {
 // newGzipWriter returns a pooled gzip writer at level (in range), writing
 // to w, with the incompressible-data shortcut set to skip. The pools are
 // shared by every New, so the setting is made on each writer taken.
-func newGzipWriter(w io.Writer, level int, skip bool) *gzipWriter {
+func newGzipWriter(w io.Writer, level int, skip flate.SkipMode) *gzipWriter {
 	pool := &gzipPools[level-GzipMinLevel]
 	gw, _ := pool.Get().(*gzip.Writer)
 	if gw == nil {
@@ -1128,8 +1150,8 @@ func newGzipWriter(w io.Writer, level int, skip bool) *gzipWriter {
 	}
 	// The shortcut does nothing at these two levels; setting it there would
 	// only allocate its tables.
-	if level != gzip.NoCompression && level != gzip.HuffmanOnly && gw.SkipIncompressible() != skip {
-		gw.SetSkipIncompressible(skip)
+	if level != gzip.NoCompression && level != gzip.HuffmanOnly && gw.SkipIncompressibleMode() != skip {
+		gw.SetSkipIncompressibleMode(skip)
 	}
 	return &gzipWriter{w: gw, pool: pool}
 }
