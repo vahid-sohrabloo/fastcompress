@@ -23,6 +23,10 @@
 //     rejected by the window check. The output depends only on the input,
 //     not on the earlier calls.
 //
+// On amd64 the search loop of a segment runs in assembly (fsLoopAsm,
+// compress_fastest_small_amd64.s), with the same output: 1.04-1.2x as fast
+// on JSON and the Silesia corpus.
+//
 // A block with hardly any matches and bytes that look random is stored
 // without counting its symbols and building codes (fsIncompressible).
 //
@@ -139,6 +143,17 @@ func (c *Compressor) useFastestSmall(n int) bool {
 		(n <= smallInputMax || !c.nonFinal)
 }
 
+// fsLoopState is the state of the search loop fsLoopAsm runs (the locals
+// of deflateCompressFastestSmall's loop "outer"); its layout is asserted
+// in compress_fastest_small_amd64.go.
+type fsLoopState struct {
+	s, nextEmit, seq, matched, sLimit int
+	base                              uint32
+	count                             uint32 // 1: count the symbols
+	mode                              int    // 0: search from s; 1: s is the end of a match
+	ret                               int    // 1: the sequence store is full; 0: the segment ended
+}
+
 // deflateCompressFastestSmall compresses in (len(in) >= fsMinInput) as
 // described above. c.pf.fsTab is allocated (by
 // allocFastestSmall).
@@ -167,110 +182,136 @@ func deflateCompressFastestSmall(c *Compressor, in []byte, os *outputBitstream) 
 	// search loop, which is faster than a limit that follows the blocks).
 	for {
 		sLimit := fsLimit(s, len(in))
-		cv := loadLE64(in, s)
-	outer:
-		for {
-			// Search for a match at s or s+1, then further on.
-			var t int
+		if useFsLoopAsm {
+			// The loop "outer" below in assembly; it returns at the end of
+			// the segment, or when the sequence store is full (the block
+			// then ends as below, and it goes on after the match).
+			st := fsLoopState{s: s, nextEmit: nextEmit, seq: seq, matched: matched, sLimit: sLimit, base: base}
 			for {
-				h := fsHash(cv)
-				rel := tbl[h] - base
-				tbl[h] = base + uint32(s)
-				if t = int(rel); fsValid(s, rel) && uint32(cv) == loadLE32(in, t) {
-					break
-				}
-				s1 := s + 1
-				h = fsHash(cv >> 8)
-				rel = tbl[h] - base
-				tbl[h] = base + uint32(s1)
-				if t = int(rel); fsValid(s1, rel) && uint32(cv>>8) == loadLE32(in, t) {
-					s = s1
-					break
-				}
-				s += 2 + (s-nextEmit)>>fsSkipLog
-				if s > sLimit {
-					break outer
-				}
-				cv = loadLE64(in, s)
-			}
-			for {
-				// 4 bytes at s match those at t. Extend the match forwards
-				// (at least 12 bytes remain at s) and backwards.
-				maxLen := uint32(min(deflateMaxMatchLen, len(in)-s))
-				var l uint32
-				if v := loadLE64(in, t+4) ^ loadLE64(in, s+4); v != 0 {
-					l = 4 + uint32(bits.TrailingZeros64(v)>>3)
-				} else {
-					l = lzExtend(in, s, t, 12, maxLen)
-				}
-				for t > 0 && s > nextEmit && l < deflateMaxMatchLen && in[t-1] == in[s-1] {
-					s--
-					t--
-					l++
-				}
-
-				// Output the literals before the match, and the match.
-				offset := uint32(s - t)
-				offsetSlot := deflateGetOffsetSlot(offset)
+				st.count = 0
 				if count {
-					lits := in[nextEmit:s]
-					for len(lits) >= 4 {
-						litlen[lits[0]]++
-						litlen[lits[1]]++
-						litlen[lits[2]]++
-						litlen[lits[3]]++
-						lits = lits[4:]
-					}
-					for _, b := range lits {
-						litlen[b]++
-					}
-					litlen[deflateFirstLenSym+uint32(deflateLengthSlot[l])]++
-					c.freqs.offset[offsetSlot]++
+					st.count = 1
 				}
-				matched += int(l)
-				sq := &seqs[seq]
-				sq.litrunlenAndLength = uint32(s-nextEmit) | l<<seqLengthShift
-				sq.offset = uint16(offset)
-				sq.offsetSlot = uint16(offsetSlot)
-				seq++
-				seqs[seq].litrunlenAndLength = 0
-				s += int(l)
-				nextEmit = s
-
-				// End the block when the sequence store is full, unless the
-				// input ends here: then the final block below takes the full
-				// store (it has room for the end of the last sequence), not an
-				// empty block after it.
-				if seq >= fastSeqStoreLength && s < len(in) {
-					c.finishFastestSmall(huff, os, in[blockBegin:s], nil, seqs[:seq+1], matched, count, false)
-					if os.overflow {
-						return
-					}
-					blockBegin, seq = s, 0
-					c.beginSequences(&seqs[0])
-					matched, count = 0, !huff.useNext()
-				}
-				if s >= sLimit {
-					break outer
-				}
-
-				// Insert the last two positions of the match, and look for a
-				// match at s.
-				x := loadLE64(in, s-2)
-				tbl[fsHash(x)] = base + uint32(s-2)
-				tbl[fsHash(x>>8)] = base + uint32(s-1)
-				cv = x >> 16
-				h := fsHash(cv)
-				rel := tbl[h] - base
-				tbl[h] = base + uint32(s)
-				if t = int(rel); !fsValid(s, rel) || uint32(cv) != loadLE32(in, t) {
-					s++
-					cv = loadLE64(in, s)
+				fsLoopAsm(tbl, &c.freqs, &seqs[0], in, &st)
+				if st.ret == 0 {
 					break
 				}
+				c.finishFastestSmall(huff, os, in[blockBegin:st.s], nil, seqs[:st.seq+1], st.matched, count, false)
+				if os.overflow {
+					return
+				}
+				blockBegin, st.seq = st.s, 0
+				c.beginSequences(&seqs[0])
+				st.matched, count = 0, !huff.useNext()
+				st.mode = 1
 			}
-		}
+			s, nextEmit, seq, matched = st.s, st.nextEmit, st.seq, st.matched
+		} else {
+			cv := loadLE64(in, s)
+		outer:
+			for {
+				// Search for a match at s or s+1, then further on.
+				var t int
+				for {
+					h := fsHash(cv)
+					rel := tbl[h] - base
+					tbl[h] = base + uint32(s)
+					if t = int(rel); fsValid(s, rel) && uint32(cv) == loadLE32(in, t) {
+						break
+					}
+					s1 := s + 1
+					h = fsHash(cv >> 8)
+					rel = tbl[h] - base
+					tbl[h] = base + uint32(s1)
+					if t = int(rel); fsValid(s1, rel) && uint32(cv>>8) == loadLE32(in, t) {
+						s = s1
+						break
+					}
+					s += 2 + (s-nextEmit)>>fsSkipLog
+					if s > sLimit {
+						break outer
+					}
+					cv = loadLE64(in, s)
+				}
+				for {
+					// 4 bytes at s match those at t. Extend the match forwards
+					// (at least 12 bytes remain at s) and backwards.
+					maxLen := uint32(min(deflateMaxMatchLen, len(in)-s))
+					var l uint32
+					if v := loadLE64(in, t+4) ^ loadLE64(in, s+4); v != 0 {
+						l = 4 + uint32(bits.TrailingZeros64(v)>>3)
+					} else {
+						l = lzExtend(in, s, t, 12, maxLen)
+					}
+					for t > 0 && s > nextEmit && l < deflateMaxMatchLen && in[t-1] == in[s-1] {
+						s--
+						t--
+						l++
+					}
 
+					// Output the literals before the match, and the match.
+					offset := uint32(s - t)
+					offsetSlot := deflateGetOffsetSlot(offset)
+					if count {
+						lits := in[nextEmit:s]
+						for len(lits) >= 4 {
+							litlen[lits[0]]++
+							litlen[lits[1]]++
+							litlen[lits[2]]++
+							litlen[lits[3]]++
+							lits = lits[4:]
+						}
+						for _, b := range lits {
+							litlen[b]++
+						}
+						litlen[deflateFirstLenSym+uint32(deflateLengthSlot[l])]++
+						c.freqs.offset[offsetSlot]++
+					}
+					matched += int(l)
+					sq := &seqs[seq]
+					sq.litrunlenAndLength = uint32(s-nextEmit) | l<<seqLengthShift
+					sq.offset = uint16(offset)
+					sq.offsetSlot = uint16(offsetSlot)
+					seq++
+					seqs[seq].litrunlenAndLength = 0
+					s += int(l)
+					nextEmit = s
+
+					// End the block when the sequence store is full, unless the
+					// input ends here: then the final block below takes the full
+					// store (it has room for the end of the last sequence), not an
+					// empty block after it.
+					if seq >= fastSeqStoreLength && s < len(in) {
+						c.finishFastestSmall(huff, os, in[blockBegin:s], nil, seqs[:seq+1], matched, count, false)
+						if os.overflow {
+							return
+						}
+						blockBegin, seq = s, 0
+						c.beginSequences(&seqs[0])
+						matched, count = 0, !huff.useNext()
+					}
+					if s >= sLimit {
+						break outer
+					}
+
+					// Insert the last two positions of the match, and look for a
+					// match at s.
+					x := loadLE64(in, s-2)
+					tbl[fsHash(x)] = base + uint32(s-2)
+					tbl[fsHash(x>>8)] = base + uint32(s-1)
+					cv = x >> 16
+					h := fsHash(cv)
+					rel := tbl[h] - base
+					tbl[h] = base + uint32(s)
+					if t = int(rel); !fsValid(s, rel) || uint32(cv) != loadLE32(in, t) {
+						s++
+						cv = loadLE64(in, s)
+						break
+					}
+				}
+			}
+
+		}
 		if sLimit == len(in)-fsInputMargin {
 			break
 		}

@@ -206,6 +206,12 @@ func TestFastestSmallBaseReset(t *testing.T) {
 // between the blocks of an input with more matches than the sequence store
 // holds; the compressor then still gives the full output.
 func TestFastestSmallOverflow(t *testing.T) {
+	for _, asm := range []bool{false, true} {
+		withDeflateAsm(asm, func() { testFastestSmallOverflow(t) })
+	}
+}
+
+func testFastestSmallOverflow(t *testing.T) {
 	c := fsCompressor(t)
 	for _, in := range [][]byte{fsWords(1, smallInputMax), jsonLike(2, 20000)} {
 		full := compressAt(t, c, in)
