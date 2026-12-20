@@ -12,6 +12,9 @@
 //     table (64 KiB) is allocated when the tuning is first turned on.
 //     Otherwise (with history or SetSkipIncompressible) level 1 uses
 //     libdeflate's search with the smaller hash table below.
+//   - Level 2, on the same terms: a search of its own (compress_fast2.go),
+//     with a 256 KiB table allocated when the tuning is first turned on.
+//     With history (or SkipSafe) it uses the greedy search tuned as below.
 //   - Smaller hash tables. libdeflate sizes its matchfinder hash tables for
 //     any input (level 1: 1 << 15 buckets, 128 KiB; levels 2..4: 1 << 15 +
 //     1 << 16 heads, 192 KiB) and every call empties them all, which on a
@@ -100,6 +103,15 @@ func (c *Compressor) SetSmallInputTuning(on bool) {
 	// when the tuning is turned off).
 	if on {
 		c.allocFastestSmall()
+		c.allocFast2()
+	}
+}
+
+// allocFast2 allocates the table of compress_fast2.go at level 2, once.
+func (c *Compressor) allocFast2() {
+	if c.compressionLevel == 2 && c.pg.f2Tab == nil {
+		c.pg.f2Tab = new([1 << f2Order]uint32)
+		c.pg.f2Base = fsBaseMin
 	}
 }
 

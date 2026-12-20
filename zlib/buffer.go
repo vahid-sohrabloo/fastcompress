@@ -136,8 +136,8 @@ func (c *Compressor) SkipIncompressibleMode() flate.SkipMode { return c.c.SkipIn
 
 // SetSmallInputTuning turns the small-input tuning on or off (off by
 // default), for many small payloads compressed one by one. With it on,
-// levels 2..4 compress inputs of at most 64 KiB faster, and level 1 inputs
-// of any size (up to 1 GiB).
+// levels 3 and 4 compress inputs of at most 64 KiB faster, and levels 1 and
+// 2 inputs of any size (up to 1 GiB).
 //
 // Level 1 compresses such an input, when it has no history (Compress,
 // AppendCompress, or a Writer as its SetSmallInputTuning describes) and
@@ -156,7 +156,17 @@ func (c *Compressor) SkipIncompressibleMode() flate.SkipMode { return c.c.SkipIn
 // it, about 6-9x as fast for at most 0.2% more output in our tests (random
 // bytes, deflated data, PNG, JPEG).
 //
-// Levels 2..4 use match-finder hash tables sized to the input instead of
+// Level 2 compresses an input without history (as level 1 above) with a
+// search of its own in the style of klauspost/compress's level 2: one probe
+// per position of a hash table of 6 bytes, skipping ahead over data without
+// matches, and some of the positions of each match indexed. On JSON and the
+// Silesia corpus (4 KiB to 16 MiB) it is about 1.3-6x as fast as level 2
+// without the tuning for 0-13% more output (about klauspost/compress's
+// level 2 size). The first SetSmallInputTuning(true) at level 2 allocates
+// its 256 KiB table.
+//
+// Levels 2..4 (level 2: inputs with history) use match-finder hash tables
+// sized to the input instead of
 // libdeflate's fixed 128-192 KiB ones, which every call must clear, and a
 // search tuned for small inputs (longer nice lengths, fewer positions of
 // long matches indexed, no block splitting). On 1-16 KiB JSON this is about
@@ -165,8 +175,8 @@ func (c *Compressor) SkipIncompressibleMode() flate.SkipMode { return c.c.SkipIn
 // at level 3, 0.6% smaller at level 2 and 0.1% larger at level 4.
 //
 // The output then differs from libdeflate's (it still decodes with any
-// DEFLATE decoder). Other levels, and larger inputs at levels 2..4,
-// are unaffected.
+// DEFLATE decoder). Other levels, and larger inputs at levels 3 and 4
+// (level 2: with history), are unaffected.
 func (c *Compressor) SetSmallInputTuning(on bool) { c.c.SetSmallInputTuning(on) }
 
 // SmallInputTuning reports whether the small-input tuning is on

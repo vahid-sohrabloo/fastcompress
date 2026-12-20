@@ -31,6 +31,10 @@ type greedyState struct {
 	// MATCHFINDER_INITVAL when it started; for Compressor.clearMatchfinder.
 	runB3, runB4 uint
 	runClean     bool
+
+	// Not in C: the table of deflateCompressFast2 and its base.
+	f2Tab  *[1 << f2Order]uint32
+	f2Base uint32
 }
 
 // greedyLoopState is the state greedyLoopAsm reads and updates (the locals
@@ -186,6 +190,11 @@ func deflateCompressGreedy(c *Compressor, in []byte, os *outputBitstream) {
 	maxLen := uint32(deflateMaxMatchLen)
 	// not in C (SetSmallInputTuning, small_input.go): other search
 	// parameters for a small input.
+	if c.useFast2(inEnd) {
+		c.pg.runClean = false
+		deflateCompressFast2(c, in, os)
+		return
+	}
 	maxSearchDepth, niceLen := c.greedyParams(inEnd)
 	niceLen = min(niceLen, maxLen)
 	var nextHash3, nextHash4 uint32 // C: next_hashes[0], next_hashes[1]
