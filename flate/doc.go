@@ -34,9 +34,9 @@
 //   - Opt-in (SetSmallInputTuning on a Compressor or Writer, off by
 //     default): levels 2..4 compress inputs of at most 64 KiB with hash
 //     tables sized to the input and a search tuned for small inputs, and
-//     levels 1 and 2 also larger ones with simpler searches of their own
-//     (level 1: 2-5.5% larger output up to 64 KiB, 10-17% above; level 2:
-//     0-13%), faster on many small payloads (see
+//     levels 1 to 3 also larger ones with simpler searches of their own
+//     (level 1: 2-5.5% larger output up to 64 KiB, 10-17% above; levels 2
+//     and 3: about klauspost/compress's size), faster on many small payloads (see
 //     Compressor.SetSmallInputTuning); the output then differs from
 //     libdeflate's.
 //   - Opt-in (SetHuffmanTable and SetAdaptiveHuffman on a Compressor or
@@ -178,7 +178,7 @@
 // turned on again. SetSkipIncompressibleMode(SkipFast) likewise adds about
 // 50 KiB (and both modes about 180 KiB).
 // At level 1, SetSmallInputTuning(true) likewise adds 64 KiB the first time
-// it is turned on, at level 2 256 KiB.
+// it is turned on, at level 2 256 KiB, at level 3 512 KiB.
 // SetHuffmanTable and SetAdaptiveHuffman add the same 64 KiB and about
 // 120 KiB for as long as they are on.
 //
