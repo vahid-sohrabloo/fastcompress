@@ -35,7 +35,7 @@
 //     default): levels 2..4 compress inputs of at most 64 KiB with hash
 //     tables sized to the input and a search tuned for small inputs, and
 //     levels 1 to 3 also larger ones with simpler searches of their own
-//     (level 1: 2-5.5% larger output up to 64 KiB, 10-17% above; levels 2
+//     (level 1: 2-5.5% larger output up to 64 KiB, 9-14% above; levels 2
 //     and 3: about klauspost/compress's size), faster on many small payloads (see
 //     Compressor.SetSmallInputTuning); the output then differs from
 //     libdeflate's.

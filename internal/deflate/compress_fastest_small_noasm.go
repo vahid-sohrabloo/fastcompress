@@ -9,3 +9,7 @@ const useFsLoopAsm = false
 func fsLoopAsm(tbl *[1 << fsOrder]uint32, freqs *deflateFreqs, seqs *deflateSequence, in []byte, st *fsLoopState) {
 	panic("unreachable")
 }
+
+func fsLoop6Asm(tbl *[1 << fsOrder]uint32, freqs *deflateFreqs, seqs *deflateSequence, in []byte, st *fsLoopState) {
+	panic("unreachable")
+}
