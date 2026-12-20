@@ -101,6 +101,20 @@ func NewCompressor(level int) (*Compressor, error) {
 // with DefaultCompression, else the level it was created with.
 func (c *Compressor) Level() int { return c.c.Level() }
 
+// SkipMode selects the incompressible-data shortcut
+// (Compressor.SetSkipIncompressibleMode).
+type SkipMode = deflate.SkipMode
+
+const (
+	// SkipOff: no shortcut (the default).
+	SkipOff = deflate.SkipOff
+	// SkipSafe: the shortcut of SetSkipIncompressible(true).
+	SkipSafe = deflate.SkipSafe
+	// SkipFast: a sampled estimate, faster on incompressible data, that
+	// can store data SkipSafe would compress.
+	SkipFast = deflate.SkipFast
+)
+
 // SetSkipIncompressible turns the incompressible-data shortcut on or off
 // (off by default). With it on, data that a cheap estimate (byte
 // histograms and a sampled repeat count) deems incompressible, such as
@@ -118,6 +132,25 @@ func (c *Compressor) SetSkipIncompressible(on bool) { c.c.SetSkipIncompressible(
 // SkipIncompressible reports whether the incompressible-data shortcut is
 // on (SetSkipIncompressible).
 func (c *Compressor) SkipIncompressible() bool { return c.c.SkipIncompressible() }
+
+// SetSkipIncompressibleMode selects the incompressible-data shortcut:
+// SkipOff (the default), SkipSafe (the same as SetSkipIncompressible(true))
+// or SkipFast. SkipFast decides from a sample of the data (a byte
+// histogram of 512 bytes spread over each 64 KiB and a sparse match search,
+// as klauspost/compress's fast levels do), so random or already-compressed
+// data costs about as much as copying it out: on random data 15-40x as
+// fast as SkipSafe. The price is size on two kinds of data, which it
+// stores where SkipSafe compresses them: random-looking data with repeats
+// spread thinly over it (short repeats at varying distances; more of it at
+// levels 1 to 3, whose search is as sparse as klauspost/compress's levels
+// 1 to 3), and data that is only a little compressible (JPEG, deflate
+// streams: 0.5-2% larger). Compressible data is compressed as with
+// SkipSafe. A mode out of range is SkipOff.
+func (c *Compressor) SetSkipIncompressibleMode(m SkipMode) { c.c.SetSkipIncompressibleMode(m) }
+
+// SkipIncompressibleMode returns the incompressible-data shortcut's mode
+// (SetSkipIncompressibleMode).
+func (c *Compressor) SkipIncompressibleMode() SkipMode { return c.c.SkipIncompressibleMode() }
 
 // SetSmallInputTuning turns the small-input tuning on or off (off by
 // default), for many small payloads compressed one by one. With it on,

@@ -130,6 +130,15 @@ func (z *Writer) SetSkipIncompressible(on bool) { z.fw.SetSkipIncompressible(on)
 // on (SetSkipIncompressible).
 func (z *Writer) SkipIncompressible() bool { return z.fw.SkipIncompressible() }
 
+// SetSkipIncompressibleMode selects the incompressible-data shortcut of the
+// Writer's compressor (SkipOff by default; see
+// flate.Compressor.SetSkipIncompressibleMode). It is kept across Reset.
+func (z *Writer) SetSkipIncompressibleMode(m flate.SkipMode) { z.fw.SetSkipIncompressibleMode(m) }
+
+// SkipIncompressibleMode returns the incompressible-data shortcut's mode
+// (SetSkipIncompressibleMode).
+func (z *Writer) SkipIncompressibleMode() flate.SkipMode { return z.fw.SkipIncompressibleMode() }
+
 // SetSmallInputTuning turns the small-input tuning of the Writer's
 // compressor on or off (off by default; see Compressor.SetSmallInputTuning).
 // It applies to the chunks compressed after the call that hold at most

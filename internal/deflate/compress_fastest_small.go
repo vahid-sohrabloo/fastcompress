@@ -2,7 +2,8 @@
 // (SetSmallInputTuning, small_input.go) for inputs of at most fsMaxInput
 // (1 GiB) bytes, and of the Huffman tables (huffman_table.go) for inputs of at
 // most smallInputMax bytes, compressed without history and without
-// SetSkipIncompressible. It is a faster, simpler search than libdeflate's
+// SetSkipIncompressible's SkipSafe (SkipFast's estimate runs first, in
+// runImpl, and this search stores incompressible blocks itself). It is a faster, simpler search than libdeflate's
 // level 1, in the style of klauspost/compress's fast flate levels:
 //
 //   - One table of 1 << fsOrder positions, indexed by a hash of 4 bytes: one
@@ -134,7 +135,7 @@ func fsValid(s int, rel uint32) bool {
 // bytes with more to follow is left to the search its next chunks get (they
 // have history), so that a long stream is compressed in one way.
 func (c *Compressor) useFastestSmall(n int) bool {
-	return (c.smallInput || c.huff != nil && n >= huffMinBlock && n <= smallInputMax) && n <= fsMaxInput && n >= fsMinInput && c.histLen == 0 && !c.skipIncompressible &&
+	return (c.smallInput || c.huff != nil && n >= huffMinBlock && n <= smallInputMax) && n <= fsMaxInput && n >= fsMinInput && c.histLen == 0 && (!c.skipIncompressible || c.skip.fast) &&
 		(n <= smallInputMax || !c.nonFinal)
 }
 

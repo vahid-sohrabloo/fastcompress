@@ -164,15 +164,24 @@ const (
 const skipMinRatio = 0.9914
 
 // skipState is the working memory of the estimate (about 34 KiB, plus the
-// 128 KiB table of exactRepeats), allocated when the shortcut is first
-// turned on, kept when it is turned off and reused when it is turned on
-// again.
+// 128 KiB table of exactRepeats for SkipSafe and the 16 KiB table of the
+// sparse search for SkipFast), allocated when the shortcut (the mode) is
+// first turned on, kept when it is turned off and reused when it is turned
+// on again.
 type skipState struct {
 	count [256]uint32
 	// The repeat table: per entry, the sampled position - origin + 1 (0:
 	// empty) in the high 32 bits and its 4 bytes in the low 32 bits.
 	tab  [1 << skipTableBits]uint64
-	full *[1 << skipFullBits]int32 // piecesPass's table
+	full *[1 << skipFullBits]int32 // piecesPass's table (SkipSafe only)
+	// SkipFast: the mode is on, and its table (incompressible_fast.go).
+	// fastOrigin is the position of the table's entry 1 and fastOrd the
+	// table's order, for the current run (fastPrime).
+	fast        bool
+	fastMaxStep int
+	fastOrd     uint8
+	fastOrigin  int
+	fastTab     *[1 << skipFastOrder]uint32
 	// Whether the last sample's 4 bytes all equal the entry's, and the
 	// number of content samples since repeatsFit last reset it.
 	lastExact bool
@@ -196,23 +205,84 @@ type skipStats struct {
 	probes, stage2, fails, runs, skipped int
 }
 
-// SetSkipIncompressible turns the incompressible-data shortcut on or off
-// (it is off in a new Compressor). With it on, data that the estimate
-// above deems incompressible is output as stored blocks without a match
-// search, so the output can differ from libdeflate's in and around such
-// ranges; with it off the output is libdeflate's. Levels 0 and
-// HuffmanOnly do no match search, so it changes nothing there.
+// SkipMode selects the incompressible-data shortcut
+// (SetSkipIncompressibleMode).
+type SkipMode uint8
+
+const (
+	// SkipOff: no shortcut, libdeflate's output.
+	SkipOff SkipMode = iota
+	// SkipSafe: the estimate above, which reads every byte so that data
+	// LZ77 compresses is never stored.
+	SkipSafe
+	// SkipFast: the estimate of incompressible_fast.go, which samples the
+	// data and can store random-looking data that has repeats.
+	SkipFast
+)
+
+// SetSkipIncompressible turns the incompressible-data shortcut on
+// (SkipSafe) or off (SkipOff); see SetSkipIncompressibleMode.
 func (c *Compressor) SetSkipIncompressible(on bool) {
-	c.skipIncompressible = on
-	if on && c.skip == nil {
-		// Allocated here, with the exact-count table, so that compressing
-		// never allocates.
-		c.skip = &skipState{full: new([1 << skipFullBits]int32)}
+	if on {
+		c.SetSkipIncompressibleMode(SkipSafe)
+	} else {
+		c.SetSkipIncompressibleMode(SkipOff)
 	}
 }
 
-// SkipIncompressible reports whether the shortcut is on.
+// SetSkipIncompressibleMode selects the incompressible-data shortcut (it
+// is off in a new Compressor). With it on, data that the mode's estimate
+// deems incompressible is output as stored blocks without a match search,
+// so the output can differ from libdeflate's in and around such ranges;
+// with it off the output is libdeflate's. Levels 0 and HuffmanOnly do no
+// match search, so it changes nothing there. A mode out of range is
+// SkipOff.
+func (c *Compressor) SetSkipIncompressibleMode(m SkipMode) {
+	if m > SkipFast {
+		m = SkipOff
+	}
+	c.skipIncompressible = m != SkipOff
+	if m == SkipOff {
+		if c.skip != nil {
+			c.skip.fast = false
+		}
+		return
+	}
+	if c.skip == nil {
+		c.skip = &skipState{}
+	}
+	c.skip.fast = m == SkipFast
+	switch {
+	case c.compressionLevel <= 3:
+		c.skip.fastMaxStep = 0 // no limit
+	case c.compressionLevel <= 6:
+		c.skip.fastMaxStep = skipFastMaxStep
+	default:
+		c.skip.fastMaxStep = skipFastMaxStep / 8
+	}
+	// The mode's table, allocated here so that compressing never
+	// allocates, and kept.
+	if m == SkipSafe && c.skip.full == nil {
+		c.skip.full = new([1 << skipFullBits]int32)
+	}
+	if m == SkipFast && c.skip.fastTab == nil {
+		c.skip.fastTab = new([1 << skipFastOrder]uint32)
+	}
+}
+
+// SkipIncompressible reports whether the shortcut is on (in either mode).
 func (c *Compressor) SkipIncompressible() bool { return c.skipIncompressible }
+
+// SkipIncompressibleMode returns the shortcut's mode.
+func (c *Compressor) SkipIncompressibleMode() SkipMode {
+	switch {
+	case !c.skipIncompressible:
+		return SkipOff
+	case c.skip.fast:
+		return SkipFast
+	}
+	return SkipSafe
+}
 
 // resetSkip forgets the previous call's backoff, run and look-ahead
 // (positions in another buffer), so that the output depends only on the
@@ -233,6 +303,9 @@ func (c *Compressor) incompressibleEnd(in []byte, start int) int {
 			return s.runEnd
 		}
 		return start // a short rest of a known run: not worth a block
+	}
+	if s.fast {
+		return s.fastEnd(in, start)
 	}
 	if inEnd-start < skipSegmentLen || start < s.retry || start == s.fail {
 		return start
@@ -436,7 +509,8 @@ func (s *skipState) repeatsFit(in []byte, origin, a, b int, bits float64) (fits,
 }
 
 // incompressibleStart returns the first grid position (a multiple of
-// 32 KiB, at least MIN_BLOCK_LENGTH after from) before limit at which an
+// 32 KiB, or of skipFastPiece with SkipFast, at least MIN_BLOCK_LENGTH
+// after from) before limit at which an
 // incompressible run starts, or limit if there is none: the look-ahead that
 // ends a block where such a run starts. Grid positions probed by an earlier
 // look-ahead of the call are not probed again. The start found is refined
@@ -448,8 +522,12 @@ func (c *Compressor) incompressibleStart(in []byte, from, limit int) int {
 	if s.runStart >= from+minBlockLength && s.runStart < limit {
 		return s.runStart // found by an earlier look-ahead
 	}
-	g0 := (from + minBlockLength + skipGridLen - 1) / skipGridLen * skipGridLen
-	for g := max(g0, s.grid+skipGridLen); g < limit && len(in)-g >= skipSegmentLen; g += skipGridLen {
+	grid, minLen := skipGridLen, skipSegmentLen
+	if s.fast {
+		grid, minLen = skipFastPiece, skipFastMin
+	}
+	g0 := (from + minBlockLength + grid - 1) / grid * grid
+	for g := max(g0, s.grid+grid); g < limit && len(in)-g >= minLen; g += grid {
 		s.grid = g
 		if c.incompressibleEnd(in, g) == g {
 			continue
@@ -458,7 +536,7 @@ func (c *Compressor) incompressibleStart(in []byte, from, limit int) int {
 		// that pass on their own (less than a grid step of them), keeping
 		// the block before it at least MIN_BLOCK_LENGTH long.
 		p := g
-		if n := min(skipGridLen/skipFineLen-1, (g-from-minBlockLength)/skipFineLen); n > 0 {
+		if n := min(skipGridLen/skipFineLen-1, (g-from-minBlockLength)/skipFineLen); n > 0 && !s.fast {
 			mask := s.piecesPass(in, g-n*skipFineLen, n) << (32 - n)
 			p -= bits.LeadingZeros32(^mask) * skipFineLen
 		}

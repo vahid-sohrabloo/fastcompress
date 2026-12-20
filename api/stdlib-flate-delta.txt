@@ -17,6 +17,9 @@
 + const ( | Level11 = 11
 + const ( | Level12 = 12
 + const ( | MaxLevel = Level12
++ const ( | SkipFast = deflate.SkipFast
++ const ( | SkipOff = deflate.SkipOff
++ const ( | SkipSafe = deflate.SkipSafe
 + const DefaultMaxOutput = 1 << 30
 + const HuffmanOnly = deflate.HuffmanOnly
 + func (c *Compressor) AppendCompress(dst, src []byte) ([]byte, error)
@@ -26,8 +29,10 @@
 + func (c *Compressor) SetAdaptiveHuffman(on bool)
 + func (c *Compressor) SetHuffmanTable(t *HuffmanTable)
 + func (c *Compressor) SetSkipIncompressible(on bool)
++ func (c *Compressor) SetSkipIncompressibleMode(m SkipMode)
 + func (c *Compressor) SetSmallInputTuning(on bool)
 + func (c *Compressor) SkipIncompressible() bool
++ func (c *Compressor) SkipIncompressibleMode() SkipMode
 + func (c *Compressor) SmallInputTuning() bool
 + func (d *Decompressor) AppendDecompress(dst, src []byte, sizeHint int) ([]byte, error)
 + func (d *Decompressor) Decompress(dst, src []byte) (n int, err error)
@@ -42,8 +47,10 @@
 + func (z *Writer) SetAdaptiveHuffman(on bool)
 + func (z *Writer) SetHuffmanTable(t *HuffmanTable)
 + func (z *Writer) SetSkipIncompressible(on bool)
++ func (z *Writer) SetSkipIncompressibleMode(m SkipMode)
 + func (z *Writer) SetSmallInputTuning(on bool)
 + func (z *Writer) SkipIncompressible() bool
++ func (z *Writer) SkipIncompressibleMode() SkipMode
 + func (z *Writer) SmallInputTuning() bool
 + func (z *Writer) Write(p []byte) (int, error)
 + func CompressBound(n int) int
@@ -53,6 +60,7 @@
 + type Compressor struct {
 + type Decompressor struct {
 + type HuffmanTable deflate.HuffmanTable
++ type SkipMode = deflate.SkipMode
 + var (
 + var ( | ErrBadData = deflate.ErrBadData
 + var ( | ErrBadHuffmanTable = deflate.ErrBadHuffmanTable

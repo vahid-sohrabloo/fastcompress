@@ -286,8 +286,7 @@ func (c *Compressor) run(src []byte) bool {
 	// Call the actual compression function. The capacity is clamped so that
 	// the matchfinders' bounded loads (loadLE32) cannot read past src.
 	c.resetSkip() // not in C (SetSkipIncompressible)
-	c.impl(c, src[:len(src):len(src)], os)
-	c.clearMatchfinder(src) // not in C (matchfinder_clear.go)
+	c.runImpl(src[:len(src):len(src)], os)
 
 	// Fail if the output buffer is too small.
 	if os.overflow {

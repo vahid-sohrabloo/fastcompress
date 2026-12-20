@@ -28,7 +28,9 @@
 //     already-compressed content) is written as stored blocks without the
 //     match search, many times faster on such data at nearly the same size
 //     (see Compressor.SetSkipIncompressible); the output then differs from
-//     libdeflate's around those ranges only.
+//     libdeflate's around those ranges only. SetSkipIncompressibleMode's
+//     SkipFast estimates from a sample, faster still, and can store data
+//     that compresses a little (see Compressor.SetSkipIncompressibleMode).
 //   - Opt-in (SetSmallInputTuning on a Compressor or Writer, off by
 //     default): levels 2..4 compress inputs of at most 64 KiB with hash
 //     tables sized to the input and a search tuned for small inputs, and
@@ -172,7 +174,8 @@
 // SetSkipIncompressible(true) adds about 165 KiB to a Compressor (Writer)
 // the first time it is turned on (compressing still never allocates); it
 // is kept after SetSkipIncompressible(false) and reused if the shortcut is
-// turned on again.
+// turned on again. SetSkipIncompressibleMode(SkipFast) likewise adds about
+// 50 KiB (and both modes about 180 KiB).
 // At level 1, SetSmallInputTuning(true) likewise adds 64 KiB the first time
 // it is turned on.
 // SetHuffmanTable and SetAdaptiveHuffman add the same 64 KiB and about
