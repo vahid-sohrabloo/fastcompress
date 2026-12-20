@@ -182,12 +182,16 @@ level's own can use less memory per pooled encoder at low and middle
 levels, while a larger one uses more.
 
 The gzip encoder skips the match search on parts of a body that do not
-compress (`SetSkipIncompressible`, see
-[DEFLATE, gzip and zlib](#deflate-gzip-and-zlib)), on by default, so a random or
-already-compressed body sent under a type that is not excepted costs far
-less CPU. A body with nothing incompressible in it comes out the same.
-`fcgzhttp.GzipSkipIncompressible(false)` turns it off, for libdeflate's
-exact bytes.
+compress (`SetSkipIncompressibleMode`, see
+[DEFLATE, gzip and zlib](#deflate-gzip-and-zlib)), with `flate.SkipFast` by
+default, so a random or already-compressed body sent under a type that is
+not excepted costs far less CPU: at level 6 random data compresses about
+20-55x as fast as without it. A body with nothing incompressible in it comes
+out the same, at the same speed. `SkipFast` decides from a sample and can
+store data that only just compresses (0.5-2% larger on JPEG);
+`fcgzhttp.GzipSkipIncompressibleMode(flate.SkipSafe)` reads all of it, and
+`flate.SkipOff` (or `GzipSkipIncompressible(false)`) turns it off, for
+libdeflate's exact bytes.
 
 On the client side, `fcgzhttp.Transport` wraps an `http.RoundTripper` (nil
 for `http.DefaultTransport`) the way `gzhttp.Transport` from
