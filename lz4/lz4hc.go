@@ -1174,7 +1174,8 @@ destOverflow:
 // prefix (c.prefix's capacity reaches its end).
 func (c *hcCtx) compressGenericInternal(src []byte, srcSizePtr *int, dst []byte, dstCapacity, cLevel int,
 	limit outputDirective, usingDictCtx bool) int {
-	if uint32(*srcSizePtr) > MaxInputSize || *srcSizePtr < 0 {
+	// C compares as U32; a Go int is 64 bits wide on most platforms.
+	if *srcSizePtr < 0 || *srcSizePtr > MaxInputSize {
 		return 0
 	}
 	if dstCapacity < 1 {
