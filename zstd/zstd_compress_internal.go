@@ -383,6 +383,22 @@ func windowCorrectOverflow(w *window, cycleLog, maxDist, srcIdx uint32) uint32 {
 	return correction
 }
 
+// windowTrimBase drops the bytes of w.base below dictLimit, which no index
+// can reach any more, and returns their number, by which every position in
+// w.base held by the caller moves down. C's base is a pointer that an
+// overflow correction moves forward; w.base stays put, so without this the
+// positions idx-baseIdx would pass 2^32 on a segment over 4 GiB and wrap.
+// Called after each correction it keeps them below currentMax plus a block.
+func windowTrimBase(w *window) int {
+	p := w.dictLimit - w.baseIdx
+	if uint64(p) > uint64(len(w.base)) {
+		return 0
+	}
+	w.base = w.base[p:]
+	w.baseIdx = w.dictLimit
+	return int(p)
+}
+
 // windowEnforceMaxDist updates lowLimit so that blockEndIdx - lowLimit <=
 // maxDist + loadedDictEnd, and invalidates the dictionary once the input has
 // progressed beyond the window. loadedDictEnd and dms may be nil (no

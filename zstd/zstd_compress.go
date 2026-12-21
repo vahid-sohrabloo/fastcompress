@@ -1104,8 +1104,9 @@ func reduceIndex(ms *matchState, params *cctxParams, reducerValue uint32) {
 }
 
 // overflowCorrectIfNeeded. ipIdx and iendIdx are C's ip - base and iend -
-// base. C: zstd_compress.c:ZSTD_overflowCorrectIfNeeded
-func overflowCorrectIfNeeded(ms *matchState, params *cctxParams, ipIdx, iendIdx uint32) {
+// base. It reports whether a correction was made.
+// C: zstd_compress.c:ZSTD_overflowCorrectIfNeeded
+func overflowCorrectIfNeeded(ms *matchState, params *cctxParams, ipIdx, iendIdx uint32) bool {
 	cycleLog := cycleLog(params.cParams.chainLog, params.cParams.strategy)
 	maxDist := uint32(1) << params.cParams.windowLog
 	if windowNeedOverflowCorrection(&ms.window, cycleLog, maxDist, ms.loadedDictEnd, ipIdx, iendIdx) {
@@ -1120,7 +1121,9 @@ func overflowCorrectIfNeeded(ms *matchState, params *cctxParams, ipIdx, iendIdx 
 		// invalidate dictionaries on overflow correction
 		ms.loadedDictEnd = 0
 		ms.dictMatchState = nil
+		return true
 	}
+	return false
 }
 
 /*-*************************************
@@ -1463,7 +1466,10 @@ func (c *cctx) compressFrameChunk(dst, src []byte, lastFrameChunk bool) (int, er
 
 		// src ends at the window's nextSrc.
 		ipIdx := ms.window.nextSrc - uint32(remaining)
-		overflowCorrectIfNeeded(ms, &c.appliedParams, ipIdx, ipIdx+uint32(blockSize))
+		if overflowCorrectIfNeeded(ms, &c.appliedParams, ipIdx, ipIdx+uint32(blockSize)) {
+			// No position in the window's base is held here.
+			windowTrimBase(&ms.window)
+		}
 		ipIdx = ms.window.nextSrc - uint32(remaining)
 		checkDictValidity(&ms.window, ipIdx+uint32(blockSize), maxDist, &ms.loadedDictEnd, &ms.dictMatchState)
 		windowEnforceMaxDist(&ms.window, ipIdx, maxDist, &ms.loadedDictEnd, &ms.dictMatchState)
