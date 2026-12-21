@@ -578,7 +578,8 @@ lastLiterals:
 // and the extDict compression that resumes in prefix mode.
 func (c *streamInternal) compressGeneric(win []byte, srcStart, srcSize int, inputConsumed *int,
 	dst []byte, dstCapacity int, od outputDirective, tt tableType, dd dictDirective, di dictIssue, acceleration int) int {
-	if uint32(srcSize) > MaxInputSize || srcSize < 0 {
+	// C compares as U32; a Go int is 64 bits wide on most platforms.
+	if srcSize < 0 || srcSize > MaxInputSize {
 		return 0
 	}
 	if srcSize == 0 {

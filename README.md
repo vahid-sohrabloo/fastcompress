@@ -104,10 +104,11 @@ gz, err := c.AppendCompress(nil, data)
 out, err := gzip.NewDecompressor().AppendDecompress(nil, gz, len(data))
 
 // lz4: frames through io.Writer / io.Reader, or C's block functions.
-zw := lz4.NewWriter(&buf, lz4.WithLevel(9))
+var lzBuf bytes.Buffer
+zw := lz4.NewWriter(&lzBuf, lz4.WithLevel(9))
 zw.Write(data)
 zw.Close()
-zr := lz4.NewReader(&buf)
+zr := lz4.NewReader(&lzBuf)
 ```
 
 Each package's documentation has the full API; the sections below cover how

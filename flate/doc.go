@@ -52,8 +52,10 @@
 //     are valid DEFLATE and decode with any decoder.
 //   - The decompressor accepts and rejects exactly the streams libdeflate
 //     does, with the same output and the same consumed input length.
-//     Corrupt or hostile input returns ErrBadData, never a panic; the
-//     decoder uses no unsafe code.
+//     Corrupt or hostile input returns ErrBadData, never a panic. The
+//     decoder's Go code does not import unsafe; its fast loop is assembly
+//     on amd64 and arm64 (see below), where each routine carries a bounds
+//     proof and a fuzz target comparing it with the Go code.
 //   - Decompress needs the exact decompressed size (libdeflate semantics);
 //     a stream that ends earlier gives ErrShortOutput, one that needs more
 //     ErrInsufficientSpace. DecompressEx accepts a larger buffer and
@@ -141,9 +143,17 @@
 // level 1 loop, the greedy, lazy and lazy2 loops of levels 2..9, the block
 // flush's sequence writer, the match finder's table init and rebase, and,
 // for the near-optimal levels 10..12, the binary-tree match finding loop
-// and the backward min-cost-path pass. The rest of levels 10..12,
-// Adler-32 and every other architecture (arm64 included) are Go only. The
-// assembly produces the same output as the Go code (each routine has a
+// and the backward min-cost-path pass. The rest of levels 10..12 and
+// Adler-32 are Go only.
+//
+// On arm64, under the same tags, assembly runs the decoder's fast loop, the
+// level 1 loop, the lazy and lazy2 loop of levels 5..9, the hash-chain
+// search that the Go greedy loop of levels 2..4 calls, the match finder's
+// table init and rebase, and the binary-tree match finding loop and the
+// min-cost-path pass of levels 10..12. The block flush and the greedy loop
+// itself are Go there. Every other architecture runs Go only.
+//
+// The assembly produces the same output as the Go code (each routine has a
 // fuzz target comparing the two).
 //
 // On the one amd64 CPU measured (an i9-13900H, Silesia corpus; see the
@@ -157,8 +167,8 @@
 // about 2-3 points of rounding). The compression gate (geometric mean at
 // least 100%, every row at least 95%, none below 90%) is met at every
 // measured level. Results come from one CPU; expect other CPUs to differ.
-// The pure-Go build is slower (not gated; arm64 has not been
-// benchmarked).
+// The pure-Go build is slower (not gated). BENCHMARKS.md in the
+// repository has arm64 figures from one server core.
 //
 // # Memory and reuse
 //
