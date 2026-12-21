@@ -15,11 +15,11 @@ import (
 //
 // libdeflate's decompressor may look at (but not use) a few bytes past the end
 // of its input in C, which is why the C tests treat "input followed by
-// unmapped memory" carefully. The Go port never reads past len(src): Go
+// unmapped memory" carefully. The Go code never reads past len(src): Go
 // bounds-checks every access, so an overread would panic here (an index
-// out of range) instead of faulting on a guard page, and there is no unsafe or
-// assembly code in the decoder yet that could skip the checks. These tests
-// therefore assert three things:
+// out of range) instead of faulting on a guard page. The decoder imports no
+// unsafe, but its fast loop is assembly on amd64 and arm64, which no
+// bounds check covers. These tests therefore assert three things:
 //
 //  1. no panic, for every stream and every truncation of it (each decode runs
 //     under recover, so a bounds failure is reported with the stream name

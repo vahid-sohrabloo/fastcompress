@@ -1,8 +1,8 @@
 // Package gzip compresses and decompresses gzip data (RFC 1952): whole buffers
 // in both directions, and streams in both directions (Writer, Reader). It is
 // a Go port of libdeflate v1.26's gzip functions (Copyright 2016 Eric
-// Biggers, MIT; see internal/deflate/NOTICE), without cgo (amd64 assembly
-// in the shared core; see package flate).
+// Biggers, MIT; see internal/deflate/NOTICE), without cgo (amd64 and arm64
+// assembly in the shared core; see package flate).
 //
 // The API is the same as package flate's (see its documentation for the
 // levels, the properties of the whole-buffer API, when to use it instead of
