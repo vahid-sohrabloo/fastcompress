@@ -410,6 +410,16 @@ func (d *dctx) reset(sessionOnly bool) {
 	}
 }
 
+// dropBuffers forgets the caller's buffers a finished decode left in d, so
+// that an idle context does not keep them alive. The next frame sets them
+// all again (decompressBegin). dictEnd stays: after a one-shot decode it is
+// a dictionary's content or nil, and decompressBeginUsingDDict reads it to
+// tell a hot dictionary. Go only (C's pointers keep nothing alive).
+func (d *dctx) dropBuffers() {
+	d.prevDst, d.extDict, d.litBuf = nil, nil, nil
+	d.previousDstEnd, d.prefixStart, d.virtualStart = 0, 0, 0
+}
+
 // setMaxWindow sets the largest window a frame may declare, in bytes.
 // C: ZSTD_DCtx_setMaxWindowSize (ZSTD_d_windowLogMax at byte granularity);
 // the option layer checks the bounds.

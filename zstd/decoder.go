@@ -187,7 +187,10 @@ func (d *Decoder) DecodeAll(input, dst []byte) ([]byte, error) {
 		return dst, ErrDecoderClosed
 	}
 	dc := <-d.dctxs
-	defer func() { d.dctxs <- dc }()
+	defer func() {
+		dc.dropBuffers()
+		d.dctxs <- dc
+	}()
 	if dc == nil {
 		dc = newDCtx()
 	}
@@ -236,6 +239,10 @@ func (d *Decoder) Reset(r io.Reader) error {
 	*s = decStream{dc: s.dc, r: r, in: s.in, out: s.out, buf: s.buf[:0], edc: s.edc, escratch: s.escratch, lingering: s.lingering, spare: s.spare}
 	if r == nil {
 		s.buf = nil // nor the output decoded from it (WithDecodeBuffersBelow)
+		if s.dc != nil {
+			s.dc.dropBuffers() // nor the buffer of the last Read
+			s.dc.dictEnd = nil
+		}
 		return nil
 	}
 	if s.dc == nil {
