@@ -530,6 +530,12 @@ func ldmGenerateSequences(ls *ldmState, sequences *rawSeqStore, params *ldmParam
 			ldmHSize := 1 << params.hashLog
 			correction := windowCorrectOverflow(w, 0 /* cycleLog */, maxDist, uint32(chunkStart)+w.baseIdx)
 			ldmReduceTable(ls.hashTable[:ldmHSize], correction)
+			// The positions held here move with the base.
+			trimmed := windowTrimBase(w)
+			istart -= trimmed
+			iend -= trimmed
+			chunkStart -= trimmed
+			chunkEnd -= trimmed
 			// invalidate dictionaries on overflow correction
 			ls.loadedDictEnd = 0
 		}

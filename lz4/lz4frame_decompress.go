@@ -188,7 +188,9 @@ func appendDecompressFrame(dst, src, dict []byte) ([]byte, error) {
 		}
 		frameStart := len(dst)
 		remaining := info.ContentSize
-		if info.ContentSize > 0 && info.ContentSize <= 1<<30 && cap(dst)-len(dst) < int(info.ContentSize) {
+		// The header is untrusted: reserve no more than the input left can
+		// decode to (an LZ4 block expands less than 255 times).
+		if info.ContentSize > 0 && info.ContentSize <= 1<<30 && info.ContentSize <= 255*uint64(len(src)) && cap(dst)-len(dst) < int(info.ContentSize) {
 			// Exactly the content: a last block with less room than
 			// maxBlockSize goes through decodeViaScratch.
 			nd := make([]byte, len(dst), len(dst)+int(info.ContentSize))
@@ -332,6 +334,7 @@ func (z *Reader) readFull(b []byte) error {
 
 // startFrame reads the next frame header; io.EOF at a frame boundary.
 func (z *Reader) startFrame() error {
+nextFrame:
 	n, err := io.ReadFull(z.r, z.hdr[:minFHSize])
 	if err == io.EOF && n == 0 {
 		return io.EOF
@@ -360,7 +363,9 @@ func (z *Reader) startFrame() error {
 				}
 				return err
 			}
-			return z.startFrame()
+			// A loop, not a call: a stream of skippable frames must not
+			// grow the stack.
+			goto nextFrame
 		}
 		z.info = info
 		z.maxBlockSize = maxBlockSize
