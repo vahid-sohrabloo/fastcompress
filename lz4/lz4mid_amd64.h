@@ -38,9 +38,9 @@ noDictCtx:
 	MOVQ prefixIdx+40(FP), R13
 	ADDL R13, BX
 	MOVQ BX, 16(SP)              // ilimitIdx
+	SUBQ R13, R9                 // base: index i is at R9 + i
+	MOVQ $0xcf1bbcdcbfa56300, R15
 	MOVQ t+48(FP), R10
-	LEAQ 65536(R10), BX
-	MOVQ BX, 40(SP)              // hash8 table
 	MOVQ dst_base+56(FP), DI
 	MOVQ DI, 48(SP)
 	MOVQ dst_len+64(FP), BX
@@ -62,50 +62,67 @@ loop:
 	CMPQ SI, R11
 	JHI  done                    // ip > mflimit
 	MOVQ SI, R14
-	SUBQ R9, R14
-	ADDL R13, R14                // ipIndex
+	SUBQ R9, R14                 // ipIndex
 
-	// the short match's entry, loaded early (another table)
-	HASH4(SI, DX)
-	MOVQ DX, 72(SP)
-	MOVL (R10)(DX*4), CX
-	MOVQ CX, 80(SP)
-
-	// search long match
-	HASH8(SI, DX)
-	MOVQ 40(SP), BX
-	MOVL (BX)(DX*4), CX          // pos8
-	MOVL R14, (BX)(DX*4)
-	MOVQ CX, 32(SP)
+	// search long match: LZ4MID_countMatch(ip, ipIndex, pos8), the
+	// first 8 bytes compared here (most candidates differ within them);
+	// the hash4 of ip in BX meanwhile
+	MOVQ (SI), AX
+	MOVQ AX, DX
+	IMULQ R15, DX
+	SHRQ $50, DX
+	IMUL3L $-1640531535, AX, BX
+	SHRL $18, BX
+	MOVL 65536(R10)(DX*4), CX    // pos8
+	MOVL R14, 65536(R10)(DX*4)
+	MOVL R14, DX
+	SUBL CX, DX                  // matchDistance
+	CMPL DX, $65535
+	JHI  short
+	CMPL CX, R13
 #ifdef MID_DICT
-	COUNTMATCHX(SI, R14, CX, DX, cm8slow, cm8dict, cm8)
+	JLO  dict8
 #else
-	COUNTMATCH(SI, R14, CX, DX, cm8slow, cm8)
+	JLO  short
 #endif
-	MOVQ DX, 24(SP)
-	MOVL R14, AX
-	SUBL 32(SP), AX
-	MOVQ AX, 32(SP)              // matchDistance = ipIndex - pos8
-	CMPQ DX, $4
+	CMPQ SI, R11
+	JHS  slow8                   // ip >= matchlimit - 7
+	XORQ (R9)(CX*1), AX
+	JEQ  slow8
+	BSFQ AX, CX
+	SHRL $3, CX                  // matchLength
+	CMPL CX, $4
 	JHS  found
+	JMP  short
 
 	// search short match
-	MOVQ 72(SP), DX
-	MOVQ 80(SP), CX              // pos4
-	MOVL R14, (R10)(DX*4)
-	MOVQ CX, 32(SP)
+shortH:
+	HASH4AT((SI), BX)
+
+short:
+	MOVL (R10)(BX*4), CX         // pos4
+	MOVL R14, (R10)(BX*4)
+	MOVL R14, DX
+	SUBL CX, DX                  // matchDistance
+	CMPL DX, $65535
+	JHI  miss
+	CMPL CX, R13
 #ifdef MID_DICT
-	COUNTMATCHX(SI, R14, CX, DX, cm4slow, cm4dict, cm4)
+	JLO  dict4
 #else
-	COUNTMATCH(SI, R14, CX, DX, cm4slow, cm4)
+	JLO  miss
 #endif
-	MOVQ DX, 24(SP)
-	MOVL R14, AX
-	SUBL 32(SP), AX
-	MOVQ AX, 32(SP)              // matchDistance = ipIndex - pos4
-	CMPQ DX, $4
+	CMPQ SI, R11
+	JHS  slow4
+	MOVQ (SI), AX
+	XORQ (R9)(CX*1), AX
+	JEQ  slow4
+	BSFQ AX, CX
+	SHRL $3, CX
+	CMPL CX, $4
 	JHS  found
 
+miss:
 #ifdef MID_DICT
 	// no match: the attached dictionary, if any and in reach
 	CMPQ F_DHASH(SP), $0
@@ -119,6 +136,55 @@ skip:
 	SHRQ $9, AX
 	LEAQ 1(SI)(AX*1), SI
 	JMP  loop
+
+	// the rest of LZ4MID_countMatch: LZ4_count from ip (CX pos, DX
+	// matchDistance), the result in CX
+slow8:
+	MOVQ DX, 32(SP)
+	MOVQ SI, AX
+	LEAQ (R9)(CX*1), BX
+	CALL midCount<>(SB)
+	MOVQ 32(SP), DX
+	CMPL CX, $4
+	JHS  found
+	JMP  shortH
+
+slow4:
+	MOVQ DX, 32(SP)
+	MOVQ SI, AX
+	LEAQ (R9)(CX*1), BX
+	CALL midCount<>(SB)
+	MOVQ 32(SP), DX
+	CMPL CX, $4
+	JHS  found
+	JMP  miss
+
+#ifdef MID_DICT
+dict8:
+	MOVQ DX, 32(SP)
+	XORL BX, BX
+	DICTCOUNT(SI, CX, BX, dict8done)
+
+dict8done:
+	MOVQ BX, CX
+	MOVQ 32(SP), DX
+	CMPL CX, $4
+	JHS  found
+	JMP  shortH
+
+dict4:
+	MOVQ DX, 32(SP)
+	XORL BX, BX
+	DICTCOUNT(SI, CX, BX, dict4done)
+
+dict4done:
+	MOVQ BX, CX
+	MOVQ 32(SP), DX
+	CMPL CX, $4
+	JHS  found
+	JMP  miss
+
+#endif
 
 #ifdef MID_DICT
 	// LZ4HC_searchExtDict(ip, ipIndex, ip, matchlimit, dictCtx,
@@ -195,7 +261,7 @@ dictGone:
 
 	// LZ4MID_searchExtDict: the dictionary's hash8 then hash4 entry
 dictMid:
-	HASH8(SI, DX)
+	HASH8AT((SI), DX)
 	MOVQ F_DHASH(SP), BX
 	MOVL 65536(BX)(DX*4), CX     // l8
 	MOVL CX, AX
@@ -224,7 +290,7 @@ dictMid:
 	JHS  encode
 
 dictMid4:
-	HASH4(SI, DX)
+	HASH4AT((SI), DX)
 	MOVQ F_DHASH(SP), BX
 	MOVL (BX)(DX*4), CX          // l4
 	MOVL CX, AX
@@ -255,88 +321,89 @@ dictMid4:
 #endif
 
 found:
-	CMPQ 24(SP), $8
+	// CX matchLength, DX matchDistance
+	MOVQ CX, 24(SP)
+	MOVQ DX, 32(SP)
+	CMPL CX, $8
 	JHS  encode
 	CMPQ SI, R11
 	JHS  encode                  // ip < mflimit only
-	LEAQ 1(SI), AX
-	HASH8(AX, DX)
-	MOVQ 40(SP), BX
-	MOVL (BX)(DX*4), CX          // pos8 at ip+1
-	MOVQ DX, 56(SP)
+	MOVQ 1(SI), AX
+	MOVQ AX, BX
+	IMULQ R15, BX
+	SHRQ $50, BX                 // h8 at ip+1
+	MOVL 65536(R10)(BX*4), CX    // pos8 at ip+1
+	MOVQ BX, 56(SP)
 	MOVQ CX, 64(SP)
-	LEAQ 1(SI), DX
-	LEAL 1(R14), AX
-	MOVQ AX, R15
-	MOVL CX, AX
-	// ml2 = LZ4MID_countMatch(ip+1, ipIndex+1, pos8)
-	XORL CX, CX
-	MOVL R15, BX
-	SUBL AX, BX
-	CMPL BX, $65535
-	JHI  ml2done
-	CMPL AX, R13
+	// ml2 = LZ4MID_countMatch(ip+1, ipIndex+1, pos8); 0 encodes
+	LEAL 1(R14), DX
+	SUBL CX, DX
+	CMPL DX, $65535
+	JHI  encode
+	CMPL CX, R13
 #ifdef MID_DICT
 	JLO  ml2dict
 #else
-	JLO  ml2done
+	JLO  encode
 #endif
-	MOVL AX, BX
-	SUBL R13, BX
-	ADDQ R9, BX
-	LEAQ -7(R12), AX
-	CMPQ DX, AX
-	JHS  ml2slow
-	MOVQ (DX), AX
-	XORQ (BX), AX
+	LEAQ 1(SI), DX
+	CMPQ DX, R11
+	JHS  ml2slow                 // ip+1 >= matchlimit - 7
+	XORQ (R9)(CX*1), AX
 	JEQ  ml2slow
 	BSFQ AX, CX
-	SHRQ $3, CX
+	SHRL $3, CX
 	JMP  ml2done
 
 ml2slow:
-	MOVQ DX, AX
+	LEAQ 1(SI), AX
+	LEAQ (R9)(CX*1), BX
 	CALL midCount<>(SB)
 #ifdef MID_DICT
 	JMP  ml2done
 
 ml2dict:
-	DICTCOUNT(DX, AX, CX, R15, ml2done)
+	LEAQ 1(SI), DX
+	XORL BX, BX
+	DICTCOUNT(DX, CX, BX, ml2dictDone)
+
+ml2dictDone:
+	MOVQ BX, CX
 #endif
 
 ml2done:
-	MOVQ 64(SP), AX              // pos8
-	MOVQ 56(SP), DX              // h8
 	CMPQ CX, 24(SP)
 	JLS  encode                  // ml2 <= matchLength
+	MOVQ 64(SP), AX              // pos8
 	CMPL AX, R14
 	JEQ  encode                  // pos8 == ipIndex
-	MOVQ 40(SP), BX
-	LEAL 1(R14), R15
-	MOVL R15, (BX)(DX*4)
+	MOVQ 56(SP), DX              // h8
+	LEAL 1(R14), BX
+	MOVL BX, 65536(R10)(DX*4)
 	INCQ SI
 	MOVQ CX, 24(SP)
-	SUBL AX, R15
-	MOVQ R15, 32(SP)             // matchDistance = ipIndex + 1 - pos8
+	SUBL AX, BX
+	MOVQ BX, 32(SP)              // matchDistance = ipIndex + 1 - pos8
 
 encode:
 	// catch back
 	MOVQ 32(SP), CX              // matchDistance
 	MOVQ 24(SP), DX              // matchLength
+	LEAQ (R9)(R13*1), BX
+	ADDQ CX, BX                  // prefixPtr + matchDistance
+	MOVQ SI, AX
+	SUBQ CX, AX                  // ip - matchDistance
 
 catchBack:
 	CMPQ SI, R8
 	JLS  catchDone
-	MOVQ SI, AX
-	SUBQ R9, AX
-	CMPQ AX, CX
+	CMPQ SI, BX
 	JLS  catchDone               // (ip - prefixPtr) <= matchDistance
-	MOVQ SI, AX
-	SUBQ CX, AX
-	MOVB -1(AX), BX
-	CMPB BL, -1(SI)
+	MOVBLZX -1(AX), R14
+	CMPB R14, -1(SI)
 	JNE  catchDone
 	DECQ SI
+	DECQ AX
 	INCQ DX
 	JMP  catchBack
 
@@ -345,19 +412,14 @@ catchDone:
 
 	// fill table with beginning of match
 	MOVQ SI, R14
-	SUBQ R9, R14
-	ADDL R13, R14                // startMatchIdx
-	MOVQ 40(SP), BX
-	LEAQ 1(SI), AX
-	HASH8(AX, DX)
+	SUBQ R9, R14                 // startMatchIdx
+	HASH8AT(1(SI), DX)
 	LEAL 1(R14), CX
-	MOVL CX, (BX)(DX*4)
-	LEAQ 2(SI), AX
-	HASH8(AX, DX)
+	MOVL CX, 65536(R10)(DX*4)
+	HASH8AT(2(SI), DX)
 	LEAL 2(R14), CX
-	MOVL CX, (BX)(DX*4)
-	LEAQ 1(SI), AX
-	HASH4(AX, DX)
+	MOVL CX, 65536(R10)(DX*4)
+	HASH4AT(1(SI), DX)
 	LEAL 1(R14), CX
 	MOVL CX, (R10)(DX*4)
 
@@ -475,36 +537,29 @@ mlDone:
 
 	// fill table with end of match
 	MOVQ SI, R14
-	SUBQ R9, R14
-	ADDL R13, R14                // endMatchIdx
+	SUBQ R9, R14                 // endMatchIdx
 	LEAL -2(R14), AX
 	CMPL AX, 16(SP)
 	JHS  loop                    // pos_m2 >= ilimitIdx
-	MOVQ 40(SP), BX
-	MOVQ SI, AX
-	SUBQ R9, AX
+	MOVQ R14, AX
+	SUBQ R13, AX
 	CMPQ AX, $5
-	JLE  noM5
-	LEAQ -5(SI), AX
-	HASH8(AX, DX)
+	JLE  noM5                    // ip - prefixPtr <= 5
+	HASH8AT(-5(SI), DX)
 	LEAL -5(R14), CX
-	MOVL CX, (BX)(DX*4)
+	MOVL CX, 65536(R10)(DX*4)
 
 noM5:
-	LEAQ -3(SI), AX
-	HASH8(AX, DX)
+	HASH8AT(-3(SI), DX)
 	LEAL -3(R14), CX
-	MOVL CX, (BX)(DX*4)
-	LEAQ -2(SI), AX
-	HASH8(AX, DX)
+	MOVL CX, 65536(R10)(DX*4)
+	HASH8AT(-2(SI), DX)
 	LEAL -2(R14), CX
-	MOVL CX, (BX)(DX*4)
-	LEAQ -2(SI), AX
-	HASH4(AX, DX)
+	MOVL CX, 65536(R10)(DX*4)
+	HASH4AT(-2(SI), DX)
 	LEAL -2(R14), CX
 	MOVL CX, (R10)(DX*4)
-	LEAQ -1(SI), AX
-	HASH4(AX, DX)
+	HASH4AT(-1(SI), DX)
 	LEAL -1(R14), CX
 	MOVL CX, (R10)(DX*4)
 	JMP  loop
