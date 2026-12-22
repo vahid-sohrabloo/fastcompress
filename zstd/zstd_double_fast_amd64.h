@@ -20,11 +20,20 @@
 
 	MOVQ hashLong+0(FP), DI
 	MOVQ hashSmall+8(FP), R15
+	// Positions (ip, anchor, iend, prefixLowest) are window indices from
+	// here on, and SI = b - baseIdx, so an index addresses b directly and is
+	// its own curr. The helpers called do not touch SI.
+	MOVL baseIdx+76(FP), DX
 	MOVQ b+16(FP), SI
+	SUBQ DX, SI
 	MOVQ ip+40(FP), R8
+	ADDQ DX, R8
 	MOVL rep1+80(FP), R14
 	MOVQ istart+48(FP), AX
+	ADDQ DX, AX
 	MOVQ AX, anchor+120(FP)
+	ADDQ DX, iend+56(FP)
+	ADDQ DX, prefixLowest+64(FP)
 	MOVQ $0, nSeq+128(FP)
 	MOVQ $0, nLits+136(FP)
 	MOVL $0, llType+152(FP)
@@ -36,14 +45,10 @@
 	MOVQ shiftS+96(FP), CX
 	SHLQ CX, AX
 	MOVQ AX, PRIMES
-	MOVQ $0xCF1BBCDCB7A56463, AX
-	MOVQ AX, PRIMEL
 
 outer:
 	MOVQ $1, STEP
-	MOVL baseIdx+76(FP), AX
-	MOVQ SI, R10
-	SUBQ AX, R10
+	MOVL prefixLowestIndex+72(FP), R10 // reloaded here, as the helpers clobber it
 	LEAQ 256(R8), AX
 	MOVQ AX, NEXTSTEP       // nextStep = ip + kStepIncr
 	LEAQ 1(R8), R9          // ip1
@@ -61,7 +66,7 @@ outer:
 	LONG $0x90909090; LONG $0x90909090; LONG $0x90909090; LONG $0x90909090
 
 	// The search loop keeps its state in registers, as C's does (no stores
-	// but the two table updates): AX curr, DX idxs0, R12 hl0 then hl1,
+	// but the two table updates): R8 curr, DX idxs0, R12 hl0 then hl1,
 	// R13 idxl0 then idxl1, R11 read64(ip) and, from norep, BX
 	// read64(ip1), which becomes the next position's R11 (each position's
 	// 8 bytes are read once, as C carries them). The hit paths save curr,
@@ -71,11 +76,9 @@ inner:
 	IMULQ PRIMES, BX
 	MOVQ  hShiftS+104(FP), CX
 	SHRQ  CX, BX            // hs0
-	MOVL  baseIdx+76(FP), AX
-	ADDL  R8, AX            // curr
 	MOVL  (R15)(BX*4), DX   // idxs0
-	MOVL  AX, (DI)(R12*4)   // hashLong[hl0] = curr
-	MOVL  AX, (R15)(BX*4)   // hashSmall[hs0] = curr
+	MOVL  R8, (DI)(R12*4)   // hashLong[hl0] = curr
+	MOVL  R8, (R15)(BX*4)   // hashSmall[hs0] = curr
 
 	// repcode at ip+1: C compares first and tests offset1 > 0 only on
 	// equality. The misses fall through: the loop's only taken branch is
@@ -93,13 +96,12 @@ inner:
 
 norep:
 	MOVQ  (SI)(R9*1), BX    // read64(ip1)
-	MOVQ  BX, R12
-	IMULQ PRIMEL, R12
+	MOVQ  $0xCF1BBCDCB7A56463, R12
+	IMULQ BX, R12
 	MOVQ  hShiftL+88(FP), CX
 	SHRQ  CX, R12           // hl1 (hl0 is no longer needed)
 
 	// long match at ip (see LONGCAND)
-	MOVL AX, CX
 	LONGCAND
 
 nolong:
@@ -130,7 +132,7 @@ stepinc:
 maybeRep:
 	TESTL R14, R14
 	JEQ   norep
-	MOVL  AX, CURR
+	MOVL  R8, CURR
 
 repmatch:
 	// mLength = count(b, ip+1+4, ip+1+4-offset1, iend) + 4
@@ -148,10 +150,9 @@ repmatch:
 	JMP   store
 
 longmatch:
-	MOVL CX, CURR
+	MOVL R8, CURR
 	MOVL R12, HL1
-	MOVL R13, DX
-	SUBL baseIdx+76(FP), DX  // matchl0
+	MOVL R13, DX            // matchl0
 	MOVQ R9, IP1
 	// mLength = count(b, ip+8, matchl0+8, iend) + 8
 	LEAQ 8(SI)(R8*1), R9
@@ -167,10 +168,9 @@ longmatch:
 
 searchlong:
 	// C: _search_next_long.
-	MOVL CX, CURR
+	MOVL R8, CURR
 	MOVL R12, HL1
-	MOVL R13, IDXL1
-	SUBL baseIdx+76(FP), DX // matchs0
+	MOVL R13, IDXL1         // DX = matchs0
 	MOVQ R9, IP1
 	LEAQ 4(SI)(R8*1), R9
 	LEAQ 4(SI)(DX*1), R10
@@ -185,8 +185,7 @@ searchlong:
 	// long match at ip1
 	MOVL IDXL1, BX
 	CMPL BX, prefixLowestIndex+72(FP)
-	JLS  catchup            // only if idxl1 > prefixLowestIndex
-	SUBL baseIdx+76(FP), BX // matchl1
+	JLS  catchup            // only if idxl1 > prefixLowestIndex; BX = matchl1
 	MOVQ IP1, R9
 	CMPQ BX, R9
 	JAE  bad
@@ -238,7 +237,6 @@ matchfound:
 	JGE  nohl1
 	MOVL HL1, BX
 	MOVQ IP1, CX
-	ADDL baseIdx+76(FP), CX
 	MOVL CX, (DI)(BX*4)     // hashLong[hl1] = idx(ip1)
 
 nohl1:
@@ -302,21 +300,16 @@ matchstored:
 	MOVL CURR, R13
 	ADDL $2, R13            // indexToInsert
 	MOVL R13, R9
-	SUBL baseIdx+76(FP), R9
 	HASHL(R9, BX)
 	MOVL R13, (DI)(BX*4)
 	LEAQ -2(R8), R10
 	HASHL(R10, BX)
-	MOVL baseIdx+76(FP), DX
-	ADDL R10, DX
-	MOVL DX, (DI)(BX*4)
+	MOVL R10, (DI)(BX*4)
 	HASHS(R9, BX)
 	MOVL R13, (R15)(BX*4)
 	LEAQ -1(R8), R10
 	HASHS(R10, BX)
-	MOVL baseIdx+76(FP), DX
-	ADDL R10, DX
-	MOVL DX, (R15)(BX*4)
+	MOVL R10, (R15)(BX*4)
 
 reploop:
 	// while ip <= ilimit && offset2 > 0 && read32(ip) == read32(ip-offset2)
@@ -342,11 +335,9 @@ reploop:
 	MOVL  R14, rep2+84(FP)
 	MOVL  CX, R14
 	HASHS(R8, BX)
-	MOVL  baseIdx+76(FP), DX
-	ADDL  R8, DX
-	MOVL  DX, (R15)(BX*4)   // hashSmall[hashS(ip)] = idx(ip)
+	MOVL  R8, (R15)(BX*4)   // hashSmall[hashS(ip)] = idx(ip)
 	HASHL(R8, BX)
-	MOVL  DX, (DI)(BX*4)    // hashLong[hashL(ip)] = idx(ip)
+	MOVL  R8, (DI)(BX*4)    // hashLong[hashL(ip)] = idx(ip)
 	// store the sequence (no literals, repcode1ToOffBase), as store does
 	MOVQ  seqs+24(FP), R10
 	MOVQ  nSeq+128(FP), R11
@@ -366,6 +357,8 @@ repshort:
 	JMP  reploop
 
 cleanup:
+	MOVL baseIdx+76(FP), DX
+	SUBQ DX, anchor+120(FP) // back to an offset in b
 	MOVL R14, rep1Out+144(FP)
 	MOVL rep2+84(FP), AX
 	MOVL AX, rep2Out+148(FP)
