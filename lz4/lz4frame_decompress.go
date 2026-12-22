@@ -241,18 +241,27 @@ func appendDecompressFrame(dst, src, dict []byte) ([]byte, error) {
 				if info.BlockIndependent {
 					lowPrefix = pos
 				}
-				if cap(dst)-pos >= maxBlockSize {
+				room := cap(dst) - pos
+				if room >= maxBlockSize {
 					n, err := decodeFrameBlock(dst[:cap(dst)], pos, maxBlockSize, lowPrefix, dict, blk)
 					if err != nil {
 						return dst, err
 					}
 					dst = dst[:pos+n]
 				} else {
-					// not enough room for a whole block: as C (dstage_flushOut),
-					// decode into a buffer after a copy of the history, then append
-					n, err := decodeViaScratch(dst[lowPrefix:pos], dict, blk, maxBlockSize, func(b []byte) { dst = append(dst, b...) })
+					n, err := 0, ErrDecompressionFailed
+					if room > 0 && len(src) >= bhSize && binary.LittleEndian.Uint32(src) == 0 {
+						// the frame's last block, usually shorter than
+						// maxBlockSize: decoded in place when it fits the room left
+						n, err = decodeFrameBlock(dst[:cap(dst)], pos, room, lowPrefix, dict, blk)
+					}
 					if err != nil {
-						return dst, err
+						// not enough room for a whole block: as C (dstage_flushOut),
+						// decode into a buffer after a copy of the history, then append
+						n, err = decodeViaScratch(dst[lowPrefix:pos], dict, blk, maxBlockSize, func(b []byte) { dst = append(dst, b...) })
+						if err != nil {
+							return dst, err
+						}
 					}
 					dst = dst[:pos+n]
 				}
