@@ -61,104 +61,126 @@ func deflateCompressFast2(c *Compressor, in []byte, os *outputBitstream) {
 	blockBegin, nextEmit, s := 0, 0, 0
 	for {
 		sLimit := fsLimit(s, len(in))
-		cv := loadLE64(in, s)
-	outer:
-		for {
-			var t int
+		if useF2LoopAsm {
+			// The loop "outer" below in assembly; it returns at the end of
+			// the segment, or when the sequence store is full (the block
+			// then ends as below, and it goes on after the match).
+			st := fsLoopState{s: s, nextEmit: nextEmit, seq: seq, matched: matched, sLimit: sLimit, base: base, count: 1}
 			for {
-				h := f2Hash(cv)
-				rel := tbl[h] - base
-				tbl[h] = base + uint32(s)
-				if t = int(rel); fsValid(s, rel) && uint32(cv) == loadLE32(in, t) {
+				f2LoopAsm(tbl, &c.freqs, &seqs[0], in, &st)
+				if st.ret == 0 {
 					break
 				}
-				s1 := s + 1
-				h = f2Hash(cv >> 8)
-				rel = tbl[h] - base
-				tbl[h] = base + uint32(s1)
-				if t = int(rel); fsValid(s1, rel) && uint32(cv>>8) == loadLE32(in, t) {
-					s = s1
-					break
+				c.finishFastestSmall(nil, os, in[blockBegin:st.s], nil, seqs[:st.seq+1], st.matched, true, false)
+				if os.overflow {
+					return
 				}
-				s += 2 + (s-nextEmit)>>f2SkipLog
-				if s > sLimit {
-					break outer
-				}
-				cv = loadLE64(in, s)
+				blockBegin, st.seq = st.s, 0
+				c.beginSequences(&seqs[0])
+				st.matched = 0
+				st.mode = 1
 			}
+			s, nextEmit, seq, matched = st.s, st.nextEmit, st.seq, st.matched
+		} else {
+			cv := loadLE64(in, s)
+		outer:
 			for {
-				maxLen := uint32(min(deflateMaxMatchLen, len(in)-s))
-				var l uint32
-				if v := loadLE64(in, t+4) ^ loadLE64(in, s+4); v != 0 {
-					l = 4 + uint32(bits.TrailingZeros64(v)>>3)
-				} else {
-					l = lzExtend(in, s, t, 12, maxLen)
-				}
-				for t > 0 && s > nextEmit && l < deflateMaxMatchLen && in[t-1] == in[s-1] {
-					s--
-					t--
-					l++
-				}
-
-				offset := uint32(s - t)
-				offsetSlot := deflateGetOffsetSlot(offset)
-				lits := in[nextEmit:s]
-				for len(lits) >= 4 {
-					litlen[lits[0]]++
-					litlen[lits[1]]++
-					litlen[lits[2]]++
-					litlen[lits[3]]++
-					lits = lits[4:]
-				}
-				for _, b := range lits {
-					litlen[b]++
-				}
-				litlen[deflateFirstLenSym+uint32(deflateLengthSlot[l])]++
-				c.freqs.offset[offsetSlot]++
-				matched += int(l)
-				sq := &seqs[seq]
-				sq.litrunlenAndLength = uint32(s-nextEmit) | l<<seqLengthShift
-				sq.offset = uint16(offset)
-				sq.offsetSlot = uint16(offsetSlot)
-				seq++
-				seqs[seq].litrunlenAndLength = 0
-				begin := s
-				s += int(l)
-				nextEmit = s
-
-				if seq >= fastSeqStoreLength && s < len(in) {
-					c.finishFastestSmall(nil, os, in[blockBegin:s], nil, seqs[:seq+1], matched, true, false)
-					if os.overflow {
-						return
+				var t int
+				for {
+					h := f2Hash(cv)
+					rel := tbl[h] - base
+					tbl[h] = base + uint32(s)
+					if t = int(rel); fsValid(s, rel) && uint32(cv) == loadLE32(in, t) {
+						break
 					}
-					blockBegin, seq = s, 0
-					c.beginSequences(&seqs[0])
-					matched = 0
-				}
-				if s >= sLimit {
-					break outer
-				}
-
-				// Insert three of each seven positions the match covers,
-				// from its third, then its second-to-last, and look for a
-				// match at s.
-				for i := begin + 2; i < s-8; i += 7 {
-					x := loadLE64(in, i)
-					tbl[f2Hash(x)] = base + uint32(i)
-					tbl[f2Hash(x>>16)] = base + uint32(i+2)
-					tbl[f2Hash(loadLE64(in, i+4))] = base + uint32(i+4)
-				}
-
-				x := loadLE64(in, s-2)
-				tbl[f2Hash(x)] = base + uint32(s-2)
-				cv = x >> 16
-				h := f2Hash(cv)
-				rel := tbl[h] - base
-				tbl[h] = base + uint32(s)
-				if t = int(rel); !fsValid(s, rel) || uint32(cv) != loadLE32(in, t) {
-					s++
+					s1 := s + 1
+					h = f2Hash(cv >> 8)
+					rel = tbl[h] - base
+					tbl[h] = base + uint32(s1)
+					if t = int(rel); fsValid(s1, rel) && uint32(cv>>8) == loadLE32(in, t) {
+						s = s1
+						break
+					}
+					s += 2 + (s-nextEmit)>>f2SkipLog
+					if s > sLimit {
+						break outer
+					}
 					cv = loadLE64(in, s)
-					break
+				}
+				for {
+					maxLen := uint32(min(deflateMaxMatchLen, len(in)-s))
+					var l uint32
+					if v := loadLE64(in, t+4) ^ loadLE64(in, s+4); v != 0 {
+						l = 4 + uint32(bits.TrailingZeros64(v)>>3)
+					} else {
+						l = lzExtend(in, s, t, 12, maxLen)
+					}
+					for t > 0 && s > nextEmit && l < deflateMaxMatchLen && in[t-1] == in[s-1] {
+						s--
+						t--
+						l++
+					}
+
+					offset := uint32(s - t)
+					offsetSlot := deflateGetOffsetSlot(offset)
+					lits := in[nextEmit:s]
+					for len(lits) >= 4 {
+						litlen[lits[0]]++
+						litlen[lits[1]]++
+						litlen[lits[2]]++
+						litlen[lits[3]]++
+						lits = lits[4:]
+					}
+					for _, b := range lits {
+						litlen[b]++
+					}
+					litlen[deflateFirstLenSym+uint32(deflateLengthSlot[l])]++
+					c.freqs.offset[offsetSlot]++
+					matched += int(l)
+					sq := &seqs[seq]
+					sq.litrunlenAndLength = uint32(s-nextEmit) | l<<seqLengthShift
+					sq.offset = uint16(offset)
+					sq.offsetSlot = uint16(offsetSlot)
+					seq++
+					seqs[seq].litrunlenAndLength = 0
+					begin := s
+					s += int(l)
+					nextEmit = s
+
+					if seq >= fastSeqStoreLength && s < len(in) {
+						c.finishFastestSmall(nil, os, in[blockBegin:s], nil, seqs[:seq+1], matched, true, false)
+						if os.overflow {
+							return
+						}
+						blockBegin, seq = s, 0
+						c.beginSequences(&seqs[0])
+						matched = 0
+					}
+					if s >= sLimit {
+						break outer
+					}
+
+					// Insert three of each seven positions the match covers,
+					// from its third, then its second-to-last, and look for a
+					// match at s.
+					for i := begin + 2; i < s-8; i += 7 {
+						x := loadLE64(in, i)
+						tbl[f2Hash(x)] = base + uint32(i)
+						tbl[f2Hash(x>>16)] = base + uint32(i+2)
+						tbl[f2Hash(loadLE64(in, i+4))] = base + uint32(i+4)
+					}
+
+					x := loadLE64(in, s-2)
+					tbl[f2Hash(x)] = base + uint32(s-2)
+					cv = x >> 16
+					h := f2Hash(cv)
+					rel := tbl[h] - base
+					tbl[h] = base + uint32(s)
+					if t = int(rel); !fsValid(s, rel) || uint32(cv) != loadLE32(in, t) {
+						s++
+						cv = loadLE64(in, s)
+						break
+					}
 				}
 			}
 		}

@@ -1,6 +1,9 @@
-// The body of fsLoopAsm and fsLoop6Asm (compress_fastest_small_amd64.s),
-// included once per hash: FSHASH(r) sets r to the table index of the low
-// bytes of r (4 or 6 of them).
+// The body of fsLoopAsm, fsLoop6Asm and f2LoopAsm
+// (compress_fastest_small_amd64.s), included once per search: FSHASH(r) sets
+// r to the table index of the low bytes of r (4 or 6 of them), FSSKIPLOG is
+// the shift of the skip after a miss, and FS_L2 selects the insertions of
+// deflateCompressFast2 after a match (begin-32(SP) is then &in[begin], the
+// start of the last match).
 
 	MOVQ tbl+0(FP), DI
 	MOVQ freqs+8(FP), R9
@@ -22,6 +25,11 @@
 	ADDQ R12, CX
 	MOVQ CX, slimit-8(SP)
 	MOVL ST_BASE(AX), R13
+#ifdef FS_L2
+	MOVQ ST_BEGIN(AX), CX
+	ADDQ R12, CX
+	MOVQ CX, begin-32(SP)
+#endif
 	CMPQ ST_MODE(AX), $0
 	JNE  aftermatch
 	MOVQ (BX), SI             // cv
@@ -68,10 +76,10 @@ miss1:
 	JMP  found
 
 miss2:
-	// s += 2 + (s-nextEmit)>>fsSkipLog
+	// s += 2 + (s-nextEmit)>>FSSKIPLOG
 	MOVQ BX, AX
 	SUBQ R8, AX
-	SHRQ $5, AX
+	SHRQ $FSSKIPLOG, AX
 	LEAQ 2(BX)(AX*1), BX
 	CMPQ BX, slimit-8(SP)
 	JHI  segdone              // s > sLimit
@@ -207,6 +215,9 @@ litloop:
 	JMP     litloop
 
 nocount:
+#ifdef FS_L2
+	MOVQ BX, begin-32(SP)     // begin = s
+#endif
 	ADDQ SI, BX               // s += l
 	MOVQ BX, R8               // nextEmit = s
 	CMPQ R10, seqend-16(SP)
@@ -217,6 +228,45 @@ nocount:
 aftermatch:
 	CMPQ BX, slimit-8(SP)
 	JAE  segdone              // s >= sLimit
+#ifdef FS_L2
+	// Insert three of each seven positions the match covers, from its
+	// third: for i := begin + 2; i < s-8; i += 7.
+	MOVQ begin-32(SP), DX
+	ADDQ $2, DX               // &in[i]
+	LEAQ -8(BX), R15          // &in[s-8]
+	MOVQ DX, CX
+	SUBQ R12, CX
+	ADDL R13, CX              // base + i
+
+insloop:
+	CMPQ DX, R15
+	JAE  insdone
+	MOVQ (DX), SI             // x
+	MOVQ SI, AX
+	FSHASH(AX)
+	MOVL CX, (DI)(AX*4)
+	SHRQ $16, SI
+	FSHASH(SI)
+	LEAL 2(CX), R11
+	MOVL R11, (DI)(SI*4)
+	MOVQ 4(DX), AX
+	FSHASH(AX)
+	LEAL 4(CX), R11
+	MOVL R11, (DI)(AX*4)
+	ADDQ $7, DX
+	ADDL $7, CX
+	JMP  insloop
+
+insdone:
+	// Insert s-2, and look for a match at s.
+	MOVQ BX, CX
+	SUBQ R12, CX              // s
+	MOVQ -2(BX), SI           // x
+	MOVQ SI, AX
+	FSHASH(AX)
+	LEAL -2(R13)(CX*1), R11
+	MOVL R11, (DI)(AX*4)
+#else
 	// Insert s-2 and s-1, and look for a match at s.
 	MOVQ BX, CX
 	SUBQ R12, CX              // s
@@ -230,6 +280,7 @@ aftermatch:
 	FSHASH(AX)
 	LEAL -1(R13)(CX*1), R11
 	MOVL R11, (DI)(AX*4)
+#endif
 	SHRQ $16, SI              // cv = x >> 16
 	MOVQ SI, AX
 	FSHASH(AX)
@@ -260,6 +311,11 @@ segdone:
 ret:
 	MOVQ st+48(FP), AX
 	MOVQ CX, ST_RET(AX)
+#ifdef FS_L2
+	MOVQ begin-32(SP), CX
+	SUBQ R12, CX
+	MOVQ CX, ST_BEGIN(AX)
+#endif
 	SUBQ R12, BX
 	MOVQ BX, ST_S(AX)
 	SUBQ R12, R8

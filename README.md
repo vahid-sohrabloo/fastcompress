@@ -432,7 +432,8 @@ loop, the greedy / lazy / lazy2 loops of levels 2..9 with the hash-chain
 match finder, the sequence writer of the block flush, the match finder's
 table init / rebase (SSE2), and, for the near-optimal levels 10..12, the
 binary-tree match finding loop (`btMatchLoopAsm`) and the backward
-min-cost-path pass (`minCostPathAsm`). The rest of levels 10..12 and
+min-cost-path pass (`minCostPathAsm`), and with `SetSmallInputTuning` the
+searches of levels 1 to 3. The rest of levels 10..12 and
 Adler-32 are Go only; CRC-32 is `hash/crc32`. Each routine has a fuzz
 target comparing it with the Go code. On arm64 assembly runs the decoder's
 fast loop, the level 1 loop, the lazy / lazy2 loop of levels 5..9 and the
