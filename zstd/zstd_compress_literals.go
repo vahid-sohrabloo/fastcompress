@@ -12,6 +12,13 @@ import (
 // noCompressLiterals writes a raw literals section.
 // C: zstd_compress_literals.c:ZSTD_noCompressLiterals
 func noCompressLiterals(dst, src []byte) (int, error) {
+	return noCompressLiteralsOpt(dst, src, false)
+}
+
+// noCompressLiteralsOpt is noCompressLiterals; with headerOnly it leaves
+// the literals themselves unwritten, for a caller that is sure to discard
+// the section (see entropyCompressSeqStoreWExtLitBuffer). Go only.
+func noCompressLiteralsOpt(dst, src []byte, headerOnly bool) (int, error) {
 	srcSize := len(src)
 	flSize := 1 + b2i(srcSize > 31) + b2i(srcSize > 4095)
 	if srcSize+flSize > len(dst) {
@@ -25,7 +32,9 @@ func noCompressLiterals(dst, src []byte) (int, error) {
 	case 3: // 2 - 2 - 20
 		binary.LittleEndian.PutUint32(dst, uint32(setBasic)+3<<2+uint32(srcSize)<<4)
 	}
-	copy(dst[flSize:], src)
+	if !headerOnly {
+		copy(dst[flSize:], src)
+	}
 	return srcSize + flSize, nil
 }
 
@@ -74,7 +83,7 @@ func minLiteralsToCompress(strat strategy, hufRepeat huf.Repeat) int {
 // wksp must be at least huf.WorkspaceSize bytes.
 // C: zstd_compress_literals.c:ZSTD_compressLiterals
 func compressLiterals(dst []byte, src []byte, prevHuf *hufCTables, nextHuf *hufCTables,
-	strat strategy, disableLiteralCompression bool, suspectUncompressible bool, bmi2 bool, wksp []byte) (int, error) {
+	strat strategy, disableLiteralCompression bool, suspectUncompressible bool, bmi2 bool, wksp []byte, rawDiscarded bool) (int, error) {
 	srcSize := len(src)
 	lhSize := 3 + b2i(srcSize >= 1<<10) + b2i(srcSize >= 16<<10)
 	singleStream := srcSize < 256
@@ -86,12 +95,12 @@ func compressLiterals(dst []byte, src []byte, prevHuf *hufCTables, nextHuf *hufC
 	*nextHuf = *prevHuf
 
 	if disableLiteralCompression {
-		return noCompressLiterals(dst, src)
+		return noCompressLiteralsOpt(dst, src, rawDiscarded)
 	}
 
 	// if too small, don't even attempt compression (speed opt)
 	if srcSize < minLiteralsToCompress(strat, prevHuf.repeatMode) {
-		return noCompressLiterals(dst, src)
+		return noCompressLiteralsOpt(dst, src, rawDiscarded)
 	}
 
 	if len(dst) < lhSize+1 {
@@ -132,7 +141,7 @@ func compressLiterals(dst []byte, src []byte, prevHuf *hufCTables, nextHuf *hufC
 
 	if cLitSize == 0 || cLitSize >= srcSize-minGain(srcSize, strat) || err != nil {
 		*nextHuf = *prevHuf
-		return noCompressLiterals(dst, src)
+		return noCompressLiteralsOpt(dst, src, rawDiscarded)
 	}
 	if cLitSize == 1 {
 		// A return value of 1 signals that the alphabet consists of a single

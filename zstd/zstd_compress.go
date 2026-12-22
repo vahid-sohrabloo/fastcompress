@@ -117,7 +117,7 @@ const suspectUncompressibleLiteralRatio = 20
 // array; the rest of the workspace is still handed on as in C. This cannot
 // change output.
 func entropyCompressSeqStoreInternal(dst []byte, literals []byte, ss *seqStore,
-	prev, next *entropyCTables, params *cctxParams, wksp []byte, bmi2 bool) (int, error) {
+	prev, next *entropyCTables, params *cctxParams, wksp []byte, bmi2 bool, rawDiscarded bool) (int, error) {
 	strat := params.cParams.strategy
 	var count [256]uint32
 	ctLitLength := fse.CTable(next.fse.litlengthCTable[:])
@@ -137,7 +137,7 @@ func entropyCompressSeqStoreInternal(dst []byte, literals []byte, ss *seqStore,
 		// Base suspicion of uncompressibility on ratio of literals to sequences
 		suspectUncompressible := numSequences == 0 || len(literals)/numSequences >= suspectUncompressibleLiteralRatio
 		cSize, err := compressLiterals(dst, literals, &prev.huf, &next.huf, strat,
-			literalsCompressionIsDisabled(params), suspectUncompressible, bmi2, wksp)
+			literalsCompressionIsDisabled(params), suspectUncompressible, bmi2, wksp, rawDiscarded)
 		if err != nil {
 			return 0, err
 		}
@@ -204,7 +204,12 @@ func entropyCompressSeqStoreInternal(dst []byte, literals []byte, ss *seqStore,
 // C: zstd_compress.c:ZSTD_entropyCompressSeqStore_wExtLitBuffer
 func entropyCompressSeqStoreWExtLitBuffer(dst []byte, literals []byte, blockSize int, ss *seqStore,
 	prev, next *entropyCTables, params *cctxParams, wksp []byte, bmi2 bool) (int, error) {
-	cSize, err := entropyCompressSeqStoreInternal(dst, literals, ss, prev, next, params, wksp, bmi2)
+	// Go: a block without sequences whose literals stay raw is its literals
+	// plus two headers, which the compressibility check below always
+	// rejects (minGain is less than those headers save), so the literals
+	// are not copied into dst for it.
+	rawDiscarded := len(ss.sequences) == 0 && len(literals) >= blockSize
+	cSize, err := entropyCompressSeqStoreInternal(dst, literals, ss, prev, next, params, wksp, bmi2, rawDiscarded)
 	if err == nil && cSize == 0 {
 		return 0, nil
 	}
@@ -1251,6 +1256,19 @@ const (
 // C: zstd_compress.c:ZSTD_buildSeqStore (externSeqStore is only filled by
 // zstdmt's jobs, see referenceExternalSequences)
 func (c *cctx) buildSeqStore(src []byte, srcIdx uint32) (int, error) {
+	bss, lastLLSize, err := c.buildSeqStoreBody(src, srcIdx)
+	if err == nil && bss == bssCompress {
+		// C: ZSTD_storeLastLiterals
+		c.seqStore.literals = append(c.seqStore.literals, src[len(src)-lastLLSize:]...)
+	}
+	return bss, err
+}
+
+// buildSeqStoreBody is buildSeqStore without its last step: it returns the
+// number of bytes at the end of src that are the last literals, not stored
+// yet. Go only: compressBlockInternal entropy-codes a block without
+// sequences from src itself.
+func (c *cctx) buildSeqStoreBody(src []byte, srcIdx uint32) (bss, lastLLSize int, err error) {
 	ms := &c.blockState.matchState
 	// See C issue 3090. MIN_CBLOCK_SIZE was reduced from 3 to 2, so 1 is
 	// added to compensate. This guard also keeps the entropy stage's
@@ -1261,7 +1279,7 @@ func (c *cctx) buildSeqStore(src []byte, srcIdx uint32) (int, error) {
 		} else {
 			ldmSkipSequences(&c.externSeqStore, len(src), c.appliedParams.cParams.minMatch)
 		}
-		return bssNoCompress, nil // don't even attempt compression below a certain srcSize
+		return bssNoCompress, 0, nil // don't even attempt compression below a certain srcSize
 	}
 	resetSeqStore(&c.seqStore)
 	// required for optimal parser to read stats from dictionary
@@ -1278,14 +1296,13 @@ func (c *cctx) buildSeqStore(src []byte, srcIdx uint32) (int, error) {
 	// select and store sequences
 	mode := matchStateDictMode(ms)
 	c.blockState.nextCBlock.rep = c.blockState.prevCBlock.rep
-	var lastLLSize int
 	if c.externSeqStore.pos < c.externSeqStore.size {
 		// Updates externSeqStore.pos
 		var err error
 		lastLLSize, err = ldmBlockCompress(&c.externSeqStore, ms, &c.seqStore, &c.blockState.nextCBlock.rep,
 			c.appliedParams.useRowMatchFinder, src, srcIdx)
 		if err != nil {
-			return 0, err
+			return 0, 0, err
 		}
 	} else if c.appliedParams.ldmParams.enableLdm == psEnable {
 		ldmSeqStore := rawSeqStore{seq: c.ldmSequences, capacity: c.maxNbLdmSequences}
@@ -1294,27 +1311,25 @@ func (c *cctx) buildSeqStore(src []byte, srcIdx uint32) (int, error) {
 		ldmSrcIdx := c.ldmState.window.nextSrc - (ms.window.nextSrc - srcIdx)
 		// Updates ldmSeqStore.size
 		if err := ldmGenerateSequences(&c.ldmState, &ldmSeqStore, &c.appliedParams.ldmParams, ldmSrcIdx, len(src)); err != nil {
-			return 0, err
+			return 0, 0, err
 		}
 		// Updates ldmSeqStore.pos
 		var err error
 		lastLLSize, err = ldmBlockCompress(&ldmSeqStore, ms, &c.seqStore, &c.blockState.nextCBlock.rep,
 			c.appliedParams.useRowMatchFinder, src, srcIdx)
 		if err != nil {
-			return 0, err
+			return 0, 0, err
 		}
 	} else { // not long range mode
 		compressor := selectBlockCompressor(c.appliedParams.cParams.strategy,
 			rowMatchFinderUsed(c.appliedParams.cParams.strategy, c.appliedParams.useRowMatchFinder), mode)
 		if compressor == nil {
-			return 0, errStrategyUnsupported
+			return 0, 0, errStrategyUnsupported
 		}
 		ms.ldmSeqStore = nil
 		lastLLSize = compressor(ms, &c.seqStore, &c.blockState.nextCBlock.rep, src, srcIdx)
 	}
-	// C: ZSTD_storeLastLiterals
-	c.seqStore.literals = append(c.seqStore.literals, src[len(src)-lastLLSize:]...)
-	return bssCompress, nil
+	return bssCompress, lastLLSize, nil
 }
 
 // isRLE reports whether all bytes of src are equal. C: zstd_compress.c:ZSTD_isRLE
@@ -1345,15 +1360,23 @@ func (c *cctx) compressBlockInternal(dst, src []byte, srcIdx uint32, frame bool)
 	const rleMaxLength = 25
 	var cSize int
 
-	bss, err := c.buildSeqStore(src, srcIdx)
+	bss, lastLLSize, err := c.buildSeqStoreBody(src, srcIdx)
 	if err != nil {
 		return 0, err
 	}
 	if bss == bssCompress {
+		// Go: a block without sequences is all literals: they are read
+		// from src, not copied into the sequence store first.
+		literals := src
+		if len(c.seqStore.sequences) != 0 || lastLLSize != len(src) || len(c.seqStore.literals) != 0 {
+			// C: ZSTD_storeLastLiterals
+			c.seqStore.literals = append(c.seqStore.literals, src[len(src)-lastLLSize:]...)
+			literals = c.seqStore.literals
+		}
 		// encode sequences and literals
-		cSize, err = entropyCompressSeqStore(dst, &c.seqStore,
+		cSize, err = entropyCompressSeqStoreWExtLitBuffer(dst, literals, len(src), &c.seqStore,
 			&c.blockState.prevCBlock.entropy, &c.blockState.nextCBlock.entropy,
-			&c.appliedParams, len(src), c.tmpWorkspace, c.bmi2)
+			&c.appliedParams, c.tmpWorkspace, c.bmi2)
 		if err != nil {
 			return 0, err
 		}

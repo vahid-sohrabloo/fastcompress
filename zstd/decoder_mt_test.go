@@ -901,7 +901,7 @@ func craftBlockOffBase(t testing.TB, literals []byte, seqs []seqDef) []byte {
 	p.cParams = getCParams(1, 0, 0)
 	dst := make([]byte, len(literals)+16*n+1024)
 	sz, err := entropyCompressSeqStoreInternal(dst, literals, &ss, &prev.entropy, &next.entropy, &p,
-		make([]byte, entropyWorkspaceSize), false)
+		make([]byte, entropyWorkspaceSize), false, false)
 	if err != nil || sz == 0 {
 		t.Fatalf("craftBlockOffBase: size %d, err %v", sz, err)
 	}
