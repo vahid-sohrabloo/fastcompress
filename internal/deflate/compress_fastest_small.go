@@ -178,7 +178,7 @@ type fsLoopState struct {
 	mode                              int    // 0: search from s; 1: s is the end of a match
 	ret                               int    // 1: the sequence store is full; 0: the segment ended
 	wide                              uint32 // 1: the hash of 6 bytes
-	begin                             int    // f2LoopAsm, f3LoopAsm, mode 1: the start of that match
+	begin                             int    // f2LoopAsm, f3LoopAsm, f4LoopAsm, mode 1: the start of that match
 }
 
 // deflateCompressFastestSmall compresses in (len(in) >= fsMinInput) as
