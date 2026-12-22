@@ -143,7 +143,8 @@
 // level 1 loop, the greedy, lazy and lazy2 loops of levels 2..9, the block
 // flush's sequence writer, the match finder's table init and rebase, and,
 // for the near-optimal levels 10..12, the binary-tree match finding loop
-// and the backward min-cost-path pass. The rest of levels 10..12 and
+// and the backward min-cost-path pass. With SetSmallInputTuning it also
+// replaces the searches of levels 1 to 3. The rest of levels 10..12 and
 // Adler-32 are Go only.
 //
 // On arm64, under the same tags, assembly runs the decoder's fast loop, the

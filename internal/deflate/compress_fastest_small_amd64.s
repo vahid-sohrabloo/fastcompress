@@ -31,6 +31,7 @@
 #define ST_COUNT 44
 #define ST_MODE 48
 #define ST_RET 56
+#define ST_BEGIN 72
 // deflateFreqs byte offsets: litlen[DEFLATE_FIRST_LEN_SYM], offset[0].
 #define FREQ_LEN 1028
 #define FREQ_OFF 1152
@@ -68,6 +69,7 @@
 // * The read-only tables deflateLengthSlot[4..258], deflateOffsetSlot[0..255].
 // * st (read, written) and the 24-byte frame.
 TEXT ·fsLoopAsm(SB), NOSPLIT, $24-56
+#define FSSKIPLOG 5
 #define FSHASH(r) FSHASH4(r)
 #include "compress_fastest_small_loop_amd64.h"
 #undef FSHASH
@@ -81,3 +83,32 @@ TEXT ·fsLoop6Asm(SB), NOSPLIT, $24-56
 #define FSHASH(r) FSHASH6(r)
 #include "compress_fastest_small_loop_amd64.h"
 #undef FSHASH
+
+// F2HASH: r = f2Hash(r), the multiplier at mulk-24(SP).
+#define F2HASH(r) \
+	SHLQ  $16, r; \
+	IMULQ mulk-24(SP), r; \
+	SHRQ  $48, r
+
+// func f2LoopAsm(tbl *[1 << f2Order]uint32, freqs *deflateFreqs, seqs *deflateSequence, in []byte, st *fsLoopState)
+//
+// The search loop of deflateCompressFast2 (compress_fast2.go): fsLoop6Asm
+// with f2Hash, f2SkipLog and the insertions of that loop after a match.
+//
+// BOUNDS: as fsLoopAsm (st.count is 1), with these differences:
+// * tbl: entries f2Hash(...) < 2^16 (read, written).
+// * in, after a match [begin, s) with s < sLimit: the 12 bytes at each i
+//   from begin + 2 in steps of 7 while i < s - 8 (i + 12 <= s + 3 <=
+//   len(in)), and not the insertion of s-1. In mode 1, 0 <= st.begin <=
+//   st.s.
+// * The 32-byte frame.
+TEXT ·f2LoopAsm(SB), NOSPLIT, $32-56
+	MOVQ $227718039650203, AX
+	MOVQ AX, mulk-24(SP)
+#undef FSSKIPLOG
+#define FSSKIPLOG 6
+#define FS_L2
+#define FSHASH(r) F2HASH(r)
+#include "compress_fastest_small_loop_amd64.h"
+#undef FSHASH
+#undef FS_L2

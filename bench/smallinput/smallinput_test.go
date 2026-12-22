@@ -1,7 +1,7 @@
 // Package smallinput benchmarks gzip compression of many small inputs (a
 // directory per size bucket, one file per input), each compressed whole
 // with one reused compressor: klauspost/compress gzip (Writer Reset, Write,
-// Close) at levels 5 and 6 against fastcompress gzip.Compressor at levels
+// Close) at levels 1 to 3, 5 and 6 against fastcompress gzip.Compressor at levels
 // 1..6 with SetSmallInputTuning off and at levels 1..4 with it on. Besides MB/s (of input) each
 // result reports pct_size, the total output size in percent of the input.
 //
@@ -46,7 +46,7 @@ type compressFunc func(src []byte) []byte
 
 func compressors(tb testing.TB) (names []string, fns map[string]compressFunc) {
 	fns = map[string]compressFunc{}
-	for _, l := range []int{5, 6} {
+	for _, l := range []int{1, 2, 3, 5, 6} {
 		w, err := kgzip.NewWriterLevel(nil, l)
 		if err != nil {
 			tb.Fatal(err)
