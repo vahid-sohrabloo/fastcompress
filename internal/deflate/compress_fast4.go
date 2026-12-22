@@ -100,7 +100,8 @@ func deflateCompressFast4(c *Compressor, in []byte, os *outputBitstream) {
 			}
 			for {
 				// Lazy matching: a longer match at the next position wins
-				// (the byte at s is then a literal). s+1 is at most sLimit,
+				// (the byte at s is then a literal, unless the extension backwards
+				// below takes it into the match). s+1 is at most sLimit,
 				// so 12 bytes remain there.
 				if l < f4LazyMax && s < sLimit {
 					if t2, l2 := f4Probe(tbl, in, base, s+1); l2 > l {
