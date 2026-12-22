@@ -147,8 +147,7 @@ func (c *Compressor) SkipIncompressibleMode() SkipMode { return c.c.SkipIncompre
 
 // SetSmallInputTuning turns the small-input tuning on or off (off by
 // default), for many small payloads compressed one by one. With it on,
-// level 4 compresses inputs of at most 64 KiB faster, and levels 1 to 3
-// inputs of any size (up to 1 GiB).
+// levels 1 to 4 compress inputs of any size (up to 1 GiB) faster.
 //
 // Level 1 compresses such an input, when it has no history (Compress,
 // AppendCompress, or a Writer as its SetSmallInputTuning describes) and
@@ -183,7 +182,14 @@ func (c *Compressor) SkipIncompressibleMode() SkipMode { return c.c.SkipIncompre
 // klauspost/compress's level 3 size, smaller on JSON and XML. Its table
 // takes 512 KiB.
 //
-// Levels 2..4 (levels 2 and 3: inputs with history) use match-finder hash tables
+// Level 4 likewise, in the style of klauspost/compress's level 4: the
+// level 3 search with a hash of 5 bytes and lazy matching (a longer match
+// at the next position is taken). On the Silesia corpus in 4 KiB to 1 MiB
+// pieces it is about 1.1-1.3x as fast as level 4 without the tuning for
+// 3.5-5% more output (0.7-3.7% less than klauspost/compress's level 4, at
+// about its speed or faster). Its table takes 512 KiB.
+//
+// Levels 2..4, on inputs with history, use match-finder hash tables
 // sized to the input instead of
 // libdeflate's fixed 128-192 KiB ones, which every call must clear, and a
 // search tuned for small inputs (longer nice lengths, fewer positions of
@@ -193,8 +199,8 @@ func (c *Compressor) SkipIncompressibleMode() SkipMode { return c.c.SkipIncompre
 // at level 3, 0.6% smaller at level 2 and 0.1% larger at level 4.
 //
 // The output then differs from libdeflate's (it still decodes with any
-// DEFLATE decoder). Other levels, and larger inputs at level 4 (levels 2
-// and 3: with history), are unaffected.
+// DEFLATE decoder). Other levels, and inputs with history of more than
+// 64 KiB at levels 2..4, are unaffected.
 func (c *Compressor) SetSmallInputTuning(on bool) { c.c.SetSmallInputTuning(on) }
 
 // SmallInputTuning reports whether the small-input tuning is on

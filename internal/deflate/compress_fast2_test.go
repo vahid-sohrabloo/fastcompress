@@ -27,7 +27,7 @@ func f2Words(seed uint64, n int) []byte {
 
 // fastLevelsOwn are the levels with a search of their own with the
 // small-input tuning in compress_fast2.go and compress_fast3.go.
-var fastLevelsOwn = []int{2, 3}
+var fastLevelsOwn = []int{2, 3, 4}
 
 // f2Compressor returns a compressor at level (2 or 3) with the small-input
 // tuning on.

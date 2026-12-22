@@ -35,7 +35,8 @@ type greedyState struct {
 	// Not in C: the table of deflateCompressFast2 and its base.
 	f2Tab  *[1 << f2Order]uint32
 	f2Base uint32
-	// Not in C: the table of deflateCompressFast3 (whose base is f2Base).
+	// Not in C: the table of deflateCompressFast3 and deflateCompressFast4
+	// (whose base is f2Base).
 	f3Tab *[1 << f3Order][2]uint32
 }
 
@@ -200,6 +201,11 @@ func deflateCompressGreedy(c *Compressor, in []byte, os *outputBitstream) {
 	if c.useFast3(inEnd) {
 		c.pg.runClean = false
 		deflateCompressFast3(c, in, os)
+		return
+	}
+	if c.useFast4(inEnd) {
+		c.pg.runClean = false
+		deflateCompressFast4(c, in, os)
 		return
 	}
 	maxSearchDepth, niceLen := c.greedyParams(inEnd)
