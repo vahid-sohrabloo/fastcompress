@@ -123,7 +123,8 @@ func decodeViaScratch(prefix, dict, blk []byte, maxBlockSize int, emit func([]by
 // LZ4F_decompress_usingDict over src). dict is the dictionary the frames
 // were compressed with, or nil. Corrupt or truncated input returns an
 // error (io.ErrUnexpectedEOF when src ends within a frame) with dst holding
-// the content decoded so far.
+// the content decoded so far. src and dict must not overlap the spare
+// capacity of dst, which is decoded into.
 //
 // When dst has no spare capacity and the first frame does not declare its
 // content size, the content is decoded in a pooled buffer (up to
