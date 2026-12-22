@@ -46,13 +46,22 @@ func compress1XAsmBMI2x5(dst *byte, dstLen int, src *byte, srcLen int, ct *CElt)
 //go:noescape
 func compress1XAsmBMI2x10(dst *byte, dstLen int, src *byte, srcLen int, ct *CElt) int
 
-// compress1XAsmVariant runs compress1XAsmBMI2x10, compress1XAsmBMI2x5 or
-// compress1XAsmBMI2 (by tableLog and dstLen) when BMI2 is on, else
-// compress1XAsm.
+// compress1XAsmBMI2x10n is compress1XAsmBMI2x10 for tableLog <= 10, which
+// needs no noise clearing.
+//
+//go:noescape
+func compress1XAsmBMI2x10n(dst *byte, dstLen int, src *byte, srcLen int, ct *CElt) int
+
+// compress1XAsmVariant runs compress1XAsmBMI2x10n, compress1XAsmBMI2x10,
+// compress1XAsmBMI2x5 or compress1XAsmBMI2 (by tableLog and dstLen) when
+// BMI2 is on, else compress1XAsm.
 func compress1XAsmVariant(dst *byte, dstLen int, src *byte, srcLen int, ct *CElt, tableLog uint32) int {
 	if useHufBMI2 {
 		if tableLog <= 11 {
 			if dstLen >= srcLen*int(tableLog)>>3+8 {
+				if tableLog <= 10 {
+					return compress1XAsmBMI2x10n(dst, dstLen, src, srcLen, ct)
+				}
 				return compress1XAsmBMI2x10(dst, dstLen, src, srcLen, ct)
 			}
 			return compress1XAsmBMI2x5(dst, dstLen, src, srcLen, ct)

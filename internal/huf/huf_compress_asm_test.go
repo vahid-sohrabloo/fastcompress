@@ -93,6 +93,59 @@ func TestCompress1XAsmVariants(t *testing.T) {
 	}
 }
 
+// TestCompress1XAsmLongCodes checks the assembly stream writers against
+// compress1XBodyGeneric on input made of the table's longest codes only,
+// so a flush can hold 7 + K codes of tableLog bits and code noise that is
+// not cleared reaches the valid bits.
+func TestCompress1XAsmLongCodes(t *testing.T) {
+	r := rand.New(rand.NewPCG(5, 6))
+	wksp := make([]byte, WorkspaceSize)
+	for _, tableLog := range []uint{6, 7, 8, 9, 10, 11, 12} {
+		nsym := min(256, 1<<(tableLog-1)) // symbols that fit in tableLog bits
+		var count [256]uint32
+		for i := range nsym {
+			count[i] = 1 << max(0, 24-i) // a deep tree, cut at tableLog
+		}
+		ct := make(CTable, CTableSize(255))
+		if _, err := BuildCTable(ct, &count, uint(nsym-1), tableLog, wksp); err != nil {
+			t.Fatal(err)
+		}
+		tl := ReadCTableHeader(ct).TableLog
+		var long []byte
+		for s := range nsym {
+			if getNbBits(ct[1+s]) == uint(tl) {
+				long = append(long, byte(s))
+			}
+		}
+		if uint(tl) != tableLog || len(long) == 0 {
+			t.Fatalf("tableLog %d: built %d, %d codes of that length", tableLog, tl, len(long))
+		}
+		for _, n := range []int{1, 9, 10, 11, 99, 1000, 4097} {
+			src := make([]byte, n)
+			for i := range src {
+				src[i] = long[r.IntN(len(long))]
+			}
+			c := n*int(tl)>>3 + 16 // the codes fill the tight bound exactly
+			ref := make([]byte, c)
+			wn := compress1XBodyGeneric(ref, src, ct)
+			if wn == 0 {
+				t.Fatalf("n=%d tableLog=%d: did not fit", n, tl)
+			}
+			elts := (*[SymbolValueMax + 1]CElt)(ct[1:])
+			for _, v := range hufAsmVariants() {
+				if uint(tl) > v.max || !v.ok() {
+					continue
+				}
+				dst := make([]byte, c)
+				gn := v.fn(&dst[0], c, &src[0], n, &elts[0])
+				if gn != wn || !bytes.Equal(dst[:gn], ref[:wn]) {
+					t.Fatalf("%s: n=%d tableLog=%d: got %d bytes, want %d", v.name, n, tl, gn, wn)
+				}
+			}
+		}
+	}
+}
+
 // FuzzCompress1XAsmVariants compares the assembly stream writers with
 // compress1XBodyGeneric on arbitrary input, with the table built for it at
 // a table log taken from the first byte and a dst capacity from the second
