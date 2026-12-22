@@ -281,12 +281,12 @@ func TestSparseClearSmallInputMix(t *testing.T) {
 						if cleanRuns == 0 {
 							t.Fatal("no run used the sparse reset")
 						}
-						// (Levels 1 to 3 compress the inputs of Compress with
+						// (Levels 1 to 4 compress the inputs of Compress with
 						// the tuning on by their own searches,
-						// compress_fastest_small.go, compress_fast2.go and
-						// compress_fast3.go: only CompressChunk with history
+						// compress_fastest_small.go and compress_fast2.go to
+						// compress_fast4.go: only CompressChunk with history
 						// uses the lower orders.)
-						if level <= 4 && !(level <= 3 && !chunk) && smallCleanRuns == 0 {
+						if level <= 4 && chunk && smallCleanRuns == 0 {
 							t.Fatal("no run with the lower orders used the sparse reset")
 						}
 					})
