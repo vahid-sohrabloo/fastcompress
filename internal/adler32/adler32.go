@@ -1,7 +1,8 @@
 // Port of libdeflate v1.26 lib/adler32.c (Copyright 2016 Eric Biggers, MIT;
 // see internal/deflate/NOTICE): adler32_generic (with its ADLER32_CHUNK
-// macro) and libdeflate_adler32. The architecture-specific variants of
-// lib/x86 and lib/arm compute the same function and are not ported (yet).
+// macro) and libdeflate_adler32. Of the architecture-specific variants, the
+// AVX2 one of lib/x86 is ported in adler32_amd64.s; the others compute the
+// same function and are not ported.
 
 // Package adler32 computes the Adler-32 checksum (RFC 1950) the way
 // libdeflate's portable implementation does.
@@ -49,6 +50,7 @@ func Checksum(p []byte) uint32 { return Update(Init, p) }
 // Update does not allocate.
 // port of libdeflate_adler32 / adler32_generic
 func Update(adler uint32, p []byte) uint32 {
+	adler, p = updateVec(adler, p)
 	s1 := adler & 0xFFFF
 	s2 := adler >> 16
 
