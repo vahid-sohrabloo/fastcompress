@@ -19,10 +19,10 @@
 // slower on 64 KiB to 1 MiB (more false candidates) for 0.05-0.1% more
 // output.
 //
-// On the Silesia corpus in 4 KiB to 1 MiB pieces level 5 is 1.1-1.25x as
+// On the Silesia corpus in 4 KiB to 1 MiB pieces level 5 is 1.25-1.35x as
 // fast as klauspost/compress's level 5 for 0-1.6% less output, level 6
-// 1.05-1.2x as fast as its level 6 for 1% less to 0.2% more; both are
-// 1.3-1.5x as fast as without the tuning for 2-5.5% (level 6: 1.5-5%) more
+// 1.2-1.35x as fast as its level 6 for 1% less to 0.2% more; both are
+// 1.45-1.7x as fast as without the tuning for 2-5.5% (level 6: 1.5-5%) more
 // output.
 
 package deflate

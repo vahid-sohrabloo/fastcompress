@@ -12,9 +12,9 @@
 //     position is searched too, and a longer match there is taken.
 //   - A faster skip over data without matches (f4SkipLog).
 //
-// On the Silesia corpus in 4 KiB to 1 MiB pieces this is about as fast as
-// klauspost/compress's level 4 for 0.7-3.7% less output, and 1.1-1.3x as
-// fast as level 4 without the tuning, for 3.5-5% more output.
+// On the Silesia corpus in 4 KiB to 1 MiB pieces this is 1.25-1.4x as fast
+// as klauspost/compress's level 4 for 0.7-3.7% less output, and 1.5-1.6x as
+// fast as level 4 without the tuning, for 1.6-5.7% more output.
 
 package deflate
 

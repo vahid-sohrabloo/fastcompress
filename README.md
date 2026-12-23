@@ -31,7 +31,7 @@ go get github.com/vahid-sohrabloo/fastcompress
   decompression, in all three formats (two speed ties: klauspost's two
   fastest DEFLATE levels, whose output is 6-9% larger): at the same output size, klauspost
   needs about **1.8x our time** to compress zstd and **1.7x** to compress
-  DEFLATE, Go's `compress/flate` about **1.9x**, and pierrec/lz4 about
+  DEFLATE, Go's `compress/flate` about **2.0x**, and pierrec/lz4 about
   **1.7x**; to decompress, Go's `compress/flate` needs **4.4x** our time,
   klauspost **3.3x** (DEFLATE) and **1.2x** (zstd), pierrec/lz4 **1.2x**.
 - **As fast as C**, with C's exact output: within a few percent of the C
@@ -52,17 +52,17 @@ fast it is compared with the other library's level (Silesia, one core):
 
 | `compress/flate` or klauspost DEFLATE level | Our level | Speed vs klauspost | Speed vs `compress/flate` |
 |---|---|---|---|
-| 1 to 4 | 1 | 1.0x to 1.5x | 1.2x to 1.8x |
-| 5 | 2 | 1.3x | 1.5x |
-| 6 (their default) | 3 | 1.3x | 1.5x |
-| 7 to 9 | 5 | 1.7x to 6.5x | 1.9x to 7.4x |
+| 1 to 4 | 1 | 1.0x to 1.5x | 1.2x to 1.9x |
+| 5 | 2 | 1.3x | 1.6x |
+| 6 (their default) | 3 | 1.3x | 1.6x |
+| 7 to 9 | 5 | 1.7x to 6.6x | 1.9x to 7.5x |
 
 | klauspost zstd `EncoderLevel` | Our C level (`WithEncoderZstdLevel`) | Speed vs klauspost |
 |---|---|---|
-| `SpeedFastest` | 1 | 1.5x |
+| `SpeedFastest` | 1 | 1.6x |
 | `SpeedDefault` | 3 | 1.3x |
-| `SpeedBetterCompression` | 4 | 1.7x |
-| `SpeedBestCompression` | 8 | 2.2x |
+| `SpeedBetterCompression` | 4 | 1.8x |
+| `SpeedBestCompression` | 8 | 2.3x |
 
 Our zstd `EncoderLevel`s run C's levels 1, 3, 7 and 11 (see
 [Encoder output](#encoder-output)). They give smaller output than
@@ -74,7 +74,7 @@ level in the table.
 | pierrec/lz4 level | Our level | Speed vs pierrec |
 |---|---|---|
 | `Fast` (default) | 1 | 1.5x (output 0.4% larger) |
-| `Level1` to `Level9` | 3 | 1.5x to 2.2x |
+| `Level1` to `Level9` | 3 | 1.5x to 2.1x |
 
 ## Quick start
 
