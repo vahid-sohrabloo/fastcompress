@@ -726,18 +726,19 @@ func (d *Decompressor) decompressDefault(in, out []byte, wantIn, wantOut bool) (
 func decodeLens(lens *[deflateNumLitlenSyms + deflateNumOffsetSyms + deflateMaxLensOverrun]uint8,
 	precodeTable *[precodeEnough]uint32, in []byte, total uint32, bitbuf uint64, bitsleft uint32,
 	inNext, overreadCount int) (bitbufRet uint64, bitsleftRet uint32, inNextRet, overreadCountRet int, ok bool) {
+	inEnd := len(in)
 	i := uint32(0)                       // C: i
 	for ok := true; ok; ok = i < total { // C: do { ... } while (i < num_litlen_syms + num_offset_syms)
 		if uint8(bitsleft) < deflateMaxPreCodewordLen+7 {
 			// C: REFILL_BITS()
-			if len(in)-inNext >= 8 {
+			if inEnd-inNext >= 8 {
 				bitbuf |= binary.LittleEndian.Uint64(in[inNext:]) << (bitsleft & 63)
 				inNext += 8 - 1
 				inNext -= int((bitsleft >> 3) & 0x7)
 				bitsleft |= maxBitsleft &^ 7
 			} else {
 				for uint8(bitsleft) < consumableNbits {
-					if inNext != len(in) {
+					if inNext != inEnd {
 						bitbuf |= uint64(in[inNext]) << uint8(bitsleft)
 						inNext++
 					} else {

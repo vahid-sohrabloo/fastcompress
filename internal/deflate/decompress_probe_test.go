@@ -536,6 +536,9 @@ func refillCopies(t *testing.T, src, macro string) []string {
 			copies = append(copies, strings.Join(cur, "\n"))
 			in = false
 		case in:
+			if strings.HasPrefix(s, "return ") {
+				s = "return"
+			}
 			cur = append(cur, s)
 		}
 	}
@@ -546,7 +549,9 @@ func refillCopies(t *testing.T, src, macro string) []string {
 }
 
 // The C macros are expanded by hand (no calls in the loops); all copies of
-// each must stay textually identical (modulo indentation).
+// each must stay textually identical (modulo indentation, and the operands
+// of the return of the overread check: the copy in decodeLens returns that
+// function's results).
 //
 // The test reads decompress_generic.go from disk, so mutation tooling that
 // substitutes the file with `go test -overlay` never reaches it (a mutant of a
