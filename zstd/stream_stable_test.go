@@ -211,6 +211,12 @@ func TestStreamStableContract(t *testing.T) {
 			}
 			return e.WriteStable(bytes.Clone(src[:2000]))
 		}, errStableInput},
+		{"other buffer reaching the first block", func() error {
+			if err := e.WriteStable(src[:1000]); err != nil {
+				return err
+			}
+			return e.WriteStable(bytes.Clone(src[:200000]))
+		}, errStableInput},
 		{"other capacity", func() error {
 			if err := e.WriteStable(src[:300000]); err != nil {
 				return err

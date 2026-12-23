@@ -349,12 +349,13 @@ func (e *Encoder) Write(p []byte) (n int, err error) {
 // ZSTD_e_continue and ZSTD_c_stableInBuffer set). in is all input of the
 // frame so far (C: the ZSTD_inBuffer's src and size).
 //
-// The first WriteStable after NewWriter, Reset or Close starts a frame from
+// The first WriteStable after NewWriter or Reset starts a frame from
 // in. Every later WriteStable of that frame must pass the same buffer, as
 // buf[:n] of one buffer gives (the same first byte and capacity), with a
 // length that does not decrease; the bytes after the previous length are
 // the new input. Flush and Close continue from it. The bytes passed must
-// not change until Close or Reset returns. A different buffer or a shorter
+// not change until Close or Reset returns; the Encoder keeps a reference to
+// the buffer until its next frame starts. A different buffer or a shorter
 // length returns an error (C: stabilityCondition_notRespected), as does
 // mixing Write or ReadFrom with WriteStable in one frame; errors are sticky
 // until Reset. A changed byte is not detected: the output is then

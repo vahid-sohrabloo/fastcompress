@@ -1871,6 +1871,11 @@ func (c *cctx) compressStream2Stable(dst, src []byte, op endDirective) ([]byte, 
 			c.stableInNotConsumed += inputSize
 			return dst, frameHeaderSizeMin, nil // at least some header to produce
 		}
+		// C starts the frame from whatever src it is given here; the
+		// input held back above must be in it.
+		if c.stableInNotConsumed != 0 && !sameBuffer(src, c.expectedIn) {
+			return dst, 0, errStableInput
+		}
 		if err := c.initCompressStream2(op, totalInputSize, true); err != nil {
 			return dst, 0, err
 		}
