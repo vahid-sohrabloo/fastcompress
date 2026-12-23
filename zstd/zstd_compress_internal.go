@@ -78,6 +78,10 @@ type cctxParams struct {
 	// window like the input (C: ZSTD_c_forceMaxWindow); only zstdmt sets
 	// it, for its jobs after the first.
 	forceWindow bool
+	// inBufferStable: the caller keeps the input in place (C:
+	// ZSTD_c_stableInBuffer, inBufferMode == ZSTD_bm_stable); streaming
+	// compresses from it instead of copying it into inBuff.
+	inBufferStable bool
 }
 
 // fseRepeat. C: fse.h:FSE_repeat
@@ -464,13 +468,16 @@ func arrayEnd(b []byte) *byte {
 // overlap, and w.dictBase keeps its array alive, so its memory cannot be
 // reused for src).
 //
-// Streaming (compressStreamGeneric) always passes slices of the context's
-// own inBuff, cut with full capacity, so contiguity and overlap are decided
+// Streaming (compressStreamGeneric) passes slices of the context's own
+// inBuff, cut with full capacity, so contiguity and overlap are decided
 // exactly as C's pointers decide them, including when inBuff wraps within
 // a frame (the new block overwrites the start of the old prefix, now the
-// extDict). Only compress2 passes caller slices, which may be cut with a
-// 3-index slice expression and then look non-contiguous where C's pointers
-// are contiguous; compress2 makes one update per frame, right after the
+// extDict). With stable input it passes slices of the caller's buffer,
+// which compressStream2Stable keeps to one first byte and capacity per
+// frame, so within a frame every block is contiguous, as in C. compress2
+// passes caller slices, which may be cut with a 3-index slice expression
+// and then look non-contiguous where C's pointers are contiguous; this
+// matters only for the first update of a frame, made right after the
 // window was cleared, where either outcome leaves an empty extDict, so the
 // output is the same.
 func windowUpdate(w *window, src []byte, forceNonContiguous bool) bool {

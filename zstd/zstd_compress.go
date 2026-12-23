@@ -610,8 +610,9 @@ type cctx struct {
 	bmi2        bool
 	hugePages   bool // WithHugePages: back the large match tables with huge pages
 
-	// Streaming. C's inBufferMode and outBufferMode are always
-	// ZSTD_bm_buffered here (the stable modes are not exposed).
+	// Streaming. C's outBufferMode is always ZSTD_bm_buffered here (the
+	// stable output mode is not exposed); inBufferMode is
+	// appliedParams.inBufferStable.
 	inBuff             []byte // C: inBuff; cap may exceed inBuffSize
 	inBuffSize         int
 	inToCompress       int
@@ -623,6 +624,13 @@ type cctx struct {
 	outBuffFlushedSize int
 	streamStage        streamStage
 	frameEnded         bool
+
+	// Stable input (compressStream2Stable). C: expectedInBuffer, whose
+	// src and size are expectedIn and pos expectedInPos, and
+	// stableIn_notConsumed.
+	expectedIn          []byte
+	expectedInPos       int
+	stableInNotConsumed int
 }
 
 // streamStage. C: zstd_compress_internal.h:ZSTD_cStreamStage
@@ -796,7 +804,7 @@ func (c *cctx) initCompressStream2(endOp endDirective, inSize int, buffered bool
 	}
 	c.inToCompress = 0
 	c.inBuffPos = 0
-	if buffered {
+	if buffered && !params.inBufferStable {
 		// for small input: avoid automatic flush on reaching end of block,
 		// since it would require to add a 3-bytes null block to end frame
 		c.inBuffTarget = c.blockSizeMax
@@ -959,7 +967,9 @@ func (c *cctx) resetCCtxInternal(params *cctxParams, pledgedSrcSize uint64, load
 	// from an earlier frame is never read (the window was cleared above).
 	c.inBuffSize, c.outBuffSize = 0, 0
 	if buffered {
-		c.inBuffSize = int(windowSize) + blockSize
+		if !params.inBufferStable {
+			c.inBuffSize = int(windowSize) + blockSize
+		}
 		c.outBuffSize = compressBound(blockSize) + 1
 		if cap(c.inBuff) < c.inBuffSize {
 			c.inBuff = make([]byte, c.inBuffSize)
@@ -1796,19 +1806,111 @@ func (c *cctx) compressStream2(dst []byte, in []byte, op endDirective) ([]byte, 
 	if c.appliedParams.nbWorkers > 0 {
 		return c.compressStreamMT(dst, in, op)
 	}
-	dst, consumed, err := c.compressStreamGeneric(dst, in, op)
+	dst, consumed, err := c.compressStreamGeneric(dst, in, 0, op)
 	if err != nil {
 		return dst, consumed, 0, err
 	}
 	return dst, consumed, c.outBuffContentSize - c.outBuffFlushedSize, nil // remaining to flush
 }
 
+// setStableIn selects stable input for the next frame and forgets the
+// previous frame's input. C: ZSTD_CCtx_setParameter(ZSTD_c_stableInBuffer),
+// with the caller starting from a new ZSTD_inBuffer. C keeps
+// stableIn_notConsumed across ZSTD_CCtx_reset, which matters only for an
+// abandoned frame; here a new frame starts from none.
+func (c *cctx) setStableIn(on bool) {
+	c.requestedParams.inBufferStable = on
+	c.expectedIn, c.expectedInPos, c.stableInNotConsumed = nil, 0, 0
+}
+
+// sameBuffer reports whether a and b are the same buffer: the same first
+// byte and capacity (their lengths may differ).
+func sameBuffer(a, b []byte) bool {
+	return cap(a) == cap(b) && (cap(a) == 0 || &a[:1][0] == &b[:1][0])
+}
+
+// compressStream2Stable is compressStream2 for a frame with stable input
+// (setStableIn): src is C's ZSTD_inBuffer src and size, the frame's whole
+// input so far, and its pos (the input consumed) is kept here, as only C
+// updates it. Every call of a frame passes the same buffer (sameBuffer),
+// at least as long as the consumed input, else ErrStableInput. The output
+// is as for compressStream2; with eContinue a call ends when all of src
+// is consumed (C pretends so for a last partial block, which it compresses
+// at the next call from src) or dst is full. It returns the bytes still to
+// flush.
+// C: zstd_compress.c:ZSTD_compressStream2 with ZSTD_c_stableInBuffer,
+// including ZSTD_setBufferExpectations and ZSTD_checkBufferStability for
+// the input.
+//
+// C's check compares the src pointer; this one also compares the
+// capacity, so that the window (windowUpdate) sees every block of the
+// frame as contiguous exactly where C does.
+func (c *cctx) compressStream2Stable(dst, src []byte, op endDirective) ([]byte, int, error) {
+	pos := c.expectedInPos
+	if pos > len(src) {
+		return dst, 0, ErrStableInput // C: srcSize_wrong (invalid input buffer)
+	}
+	// transparent initialization stage
+	if c.streamStage == zcssInit {
+		inputSize := len(src) - pos
+		totalInputSize := inputSize + c.stableInNotConsumed
+		if c.requestedParams.inBufferStable && op == eContinue && totalInputSize < blockSizeMax {
+			// not even reached one block yet
+			if c.stableInNotConsumed != 0 && !sameBuffer(src, c.expectedIn) {
+				return dst, 0, ErrStableInput // wrong src pointer
+			}
+			// pretend input was consumed, to give a sense forward progress,
+			// but keep track of position from where compression shall
+			// resume; don't initialize yet, wait for the first block of
+			// flush() order, for better parameters adaptation
+			c.expectedIn, c.expectedInPos = src, len(src)
+			c.stableInNotConsumed += inputSize
+			return dst, frameHeaderSizeMin, nil // at least some header to produce
+		}
+		// C starts the frame from whatever src it is given here; the
+		// input held back above must be in it.
+		if c.stableInNotConsumed != 0 && !sameBuffer(src, c.expectedIn) {
+			return dst, 0, ErrStableInput
+		}
+		if err := c.initCompressStream2(op, totalInputSize, true); err != nil {
+			return dst, 0, err
+		}
+		c.expectedIn = src
+	}
+	if !sameBuffer(src, c.expectedIn) {
+		return dst, 0, ErrStableInput
+	}
+	// compression stage
+	var err error
+	remaining := 0
+	if c.appliedParams.nbWorkers > 0 {
+		// some early data was skipped - make it available for consumption
+		pos -= c.stableInNotConsumed
+		c.stableInNotConsumed = 0
+		var consumed int
+		dst, consumed, remaining, err = c.compressStreamMT(dst, src[pos:], op)
+		pos += consumed
+	} else {
+		dst, pos, err = c.compressStreamGeneric(dst, src, pos, op)
+		remaining = c.outBuffContentSize - c.outBuffFlushedSize
+	}
+	if err != nil {
+		return dst, 0, err
+	}
+	c.expectedIn, c.expectedInPos = src, pos
+	return dst, remaining, nil
+}
+
 // compressStreamGeneric. C: zstd_compress.c:ZSTD_compressStream_generic
-// with inBufferMode and outBufferMode ZSTD_bm_buffered. Output goes to
-// dst[len(dst):cap(dst)]; it returns dst extended and the number of bytes
-// of in consumed. C's return value (the next input size hint) is unused.
-func (c *cctx) compressStreamGeneric(dst []byte, in []byte, flushMode endDirective) ([]byte, int, error) {
-	ip := 0
+// with outBufferMode ZSTD_bm_buffered. The input is in[ip:]. Output goes
+// to dst[len(dst):cap(dst)]; it returns dst extended and the new ip. C's
+// return value (the next input size hint) is unused.
+func (c *cctx) compressStreamGeneric(dst []byte, in []byte, ip int, flushMode endDirective) ([]byte, int, error) {
+	stable := c.appliedParams.inBufferStable
+	if stable {
+		ip -= c.stableInNotConsumed
+		c.stableInNotConsumed = 0
+	}
 	iend := len(in)
 	for someMoreWork := true; someMoreWork; {
 		switch c.streamStage {
@@ -1829,24 +1931,42 @@ func (c *cctx) compressStreamGeneric(dst []byte, in []byte, flushMode endDirecti
 				someMoreWork = false
 				continue
 			}
-			// complete loading into inBuffer in buffered mode
-			loaded := copy(c.inBuff[c.inBuffPos:c.inBuffTarget], in[ip:iend]) // C: ZSTD_limitCopy
-			c.inBuffPos += loaded
-			ip += loaded
-			if flushMode == eContinue && c.inBuffPos < c.inBuffTarget {
-				// not enough input to fill full block : stop here
-				someMoreWork = false
-				continue
-			}
-			if flushMode == eFlush && c.inBuffPos == c.inToCompress {
-				// empty
-				someMoreWork = false
-				continue
+			if !stable {
+				// complete loading into inBuffer in buffered mode
+				loaded := copy(c.inBuff[c.inBuffPos:c.inBuffTarget], in[ip:iend]) // C: ZSTD_limitCopy
+				c.inBuffPos += loaded
+				ip += loaded
+				if flushMode == eContinue && c.inBuffPos < c.inBuffTarget {
+					// not enough input to fill full block : stop here
+					someMoreWork = false
+					continue
+				}
+				if flushMode == eFlush && c.inBuffPos == c.inToCompress {
+					// empty
+					someMoreWork = false
+					continue
+				}
+			} else {
+				if flushMode == eContinue && iend-ip < c.blockSizeMax {
+					// can't compress a full block : stop here
+					c.stableInNotConsumed = iend - ip
+					ip = iend // pretend to have consumed input
+					someMoreWork = false
+					continue
+				}
+				if flushMode == eFlush && ip == iend {
+					// empty
+					someMoreWork = false
+					continue
+				}
 			}
 			// compress current block (note : this stage cannot be stopped in the middle)
 			{
 				oSize := cap(dst) - len(dst)
 				iSize := c.inBuffPos - c.inToCompress
+				if stable {
+					iSize = min(iend-ip, c.blockSizeMax)
+				}
 				var cDst []byte
 				direct := oSize >= compressBound(iSize)
 				if direct {
@@ -1854,25 +1974,41 @@ func (c *cctx) compressStreamGeneric(dst []byte, in []byte, flushMode endDirecti
 				} else {
 					cDst = c.outBuff
 				}
-				lastBlock := flushMode == eEnd && ip == iend
-				src := c.inBuff[c.inToCompress:c.inBuffPos]
 				var cSize int
 				var err error
-				if lastBlock {
-					cSize, err = c.compressEnd(cDst, src)
+				if !stable {
+					lastBlock := flushMode == eEnd && ip == iend
+					src := c.inBuff[c.inToCompress:c.inBuffPos]
+					if lastBlock {
+						cSize, err = c.compressEnd(cDst, src)
+					} else {
+						cSize, err = c.compressContinueInternal(cDst, src, false)
+					}
+					if err != nil {
+						return dst, ip, err
+					}
+					c.frameEnded = lastBlock
+					// prepare next block
+					c.inBuffTarget = c.inBuffPos + c.blockSizeMax
+					if c.inBuffTarget > c.inBuffSize {
+						c.inBuffPos, c.inBuffTarget = 0, c.blockSizeMax
+					}
+					c.inToCompress = c.inBuffPos
 				} else {
-					cSize, err = c.compressContinueInternal(cDst, src, false)
+					lastBlock := flushMode == eEnd && ip+iSize == iend
+					src := in[ip : ip+iSize]
+					if lastBlock {
+						cSize, err = c.compressEnd(cDst, src)
+					} else {
+						cSize, err = c.compressContinueInternal(cDst, src, false)
+					}
+					// Consume the input prior to error checking to mirror buffered mode.
+					ip += iSize
+					if err != nil {
+						return dst, ip, err
+					}
+					c.frameEnded = lastBlock
 				}
-				if err != nil {
-					return dst, ip, err
-				}
-				c.frameEnded = lastBlock
-				// prepare next block
-				c.inBuffTarget = c.inBuffPos + c.blockSizeMax
-				if c.inBuffTarget > c.inBuffSize {
-					c.inBuffPos, c.inBuffTarget = 0, c.blockSizeMax
-				}
-				c.inToCompress = c.inBuffPos
 				if direct { // no need to flush
 					dst = dst[:len(dst)+cSize]
 					if c.frameEnded {

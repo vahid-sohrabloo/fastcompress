@@ -72,6 +72,15 @@ var (
 	// ErrDecoderNilInput is returned when a nil Reader was provided
 	// and an operation other than Reset/DecodeAll/Close was attempted.
 	ErrDecoderNilInput = errors.New("nil input provided as reader")
+
+	// ErrStableInput is returned by WriteStable when its input is not the
+	// frame's buffer: another buffer, or a shorter length than before.
+	ErrStableInput = errors.New("zstd: stable input buffer changed during a frame")
+
+	// ErrStableMixed is returned by Write and ReadFrom in a frame started
+	// by WriteStable, and by WriteStable in a frame started by Write or
+	// ReadFrom.
+	ErrStableMixed = errors.New("zstd: Write and WriteStable cannot be mixed in one frame")
 )
 
 // dErr is a decoder error: a C ZSTD_ErrorCode (the same value), or a
