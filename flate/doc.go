@@ -32,9 +32,9 @@
 //     store data that compresses a little (see
 //     Compressor.SetSkipIncompressibleMode).
 //   - Opt-in (SetSmallInputTuning on a Compressor or Writer, off by
-//     default): levels 1 to 4 compress inputs with simpler searches of
+//     default): levels 1 to 6 compress inputs with simpler searches of
 //     their own (level 1: 2-5.5% larger output up to 64 KiB, 9-14% above;
-//     levels 2 to 4: about klauspost/compress's size or less), and levels
+//     levels 2 to 6: about klauspost/compress's size or less), and levels
 //     2..4 inputs with history of at most 64 KiB with hash tables sized to
 //     the input, faster on many small payloads (see
 //     Compressor.SetSmallInputTuning); the output then differs from
@@ -144,7 +144,7 @@
 // flush's sequence writer, the match finder's table init and rebase, and,
 // for the near-optimal levels 10..12, the binary-tree match finding loop
 // and the backward min-cost-path pass. With SetSmallInputTuning it also
-// replaces the searches of levels 1 to 4. The rest of levels 10..12 and
+// replaces the searches of levels 1 to 4 (those of levels 5 and 6 are Go). The rest of levels 10..12 and
 // Adler-32 are Go only.
 //
 // On arm64, under the same tags, assembly runs the decoder's fast loop, the
@@ -189,7 +189,8 @@
 // turned on again. SkipFast likewise adds about
 // 50 KiB (and both modes about 180 KiB).
 // At level 1, SetSmallInputTuning(true) likewise adds 64 KiB the first time
-// it is turned on, at level 2 256 KiB, at levels 3 and 4 512 KiB.
+// it is turned on, at level 2 256 KiB, at levels 3 and 4 512 KiB, at
+// levels 5 and 6 768 KiB.
 // SetHuffmanTable and SetAdaptiveHuffman add the same 64 KiB and about
 // 120 KiB for as long as they are on.
 //
