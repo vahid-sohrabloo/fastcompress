@@ -147,7 +147,7 @@ func (c *Compressor) SkipIncompressibleMode() SkipMode { return c.c.SkipIncompre
 
 // SetSmallInputTuning turns the small-input tuning on or off (off by
 // default), for many small payloads compressed one by one. With it on,
-// levels 1 to 4 compress inputs of any size (up to 1 GiB) faster.
+// levels 1 to 6 compress inputs of any size (up to 1 GiB) faster.
 //
 // Level 1 compresses such an input, when it has no history (Compress,
 // AppendCompress, or a Writer as its SetSmallInputTuning describes) and
@@ -189,6 +189,15 @@ func (c *Compressor) SkipIncompressibleMode() SkipMode { return c.c.SkipIncompre
 // 3.5-5% more output (0.7-3.7% less than klauspost/compress's level 4, at
 // about its speed or faster). Its table takes 512 KiB.
 //
+// Levels 5 and 6 likewise, in the style of klauspost/compress's levels 5
+// and 6: two hash tables (of 4 bytes, and of 7 bytes with two positions per
+// hash, tried first), a look at the next position after a short match, and
+// a look for a longer match ending past the end of each match. On the
+// Silesia corpus in 4 KiB to 1 MiB pieces they are about 1.3-1.5x as fast
+// as without the tuning for 2-5.5% (level 6: 1.5-5%) more output, and
+// 1.1-1.25x (level 6: 1.05-1.2x) as fast as klauspost/compress's level 5
+// (6) at about its size or less. Their tables take 768 KiB.
+//
 // Levels 2..4, on inputs with history, use match-finder hash tables
 // sized to the input instead of
 // libdeflate's fixed 128-192 KiB ones, which every call must clear, and a
@@ -199,8 +208,8 @@ func (c *Compressor) SkipIncompressibleMode() SkipMode { return c.c.SkipIncompre
 // at level 3, 0.6% smaller at level 2 and 0.1% larger at level 4.
 //
 // The output then differs from libdeflate's (it still decodes with any
-// DEFLATE decoder). Other levels, and inputs with history of more than
-// 64 KiB at levels 2..4, are unaffected.
+// DEFLATE decoder). Other levels, inputs with history of more than 64 KiB
+// at levels 2..4 and inputs with history at levels 5 and 6 are unaffected.
 func (c *Compressor) SetSmallInputTuning(on bool) { c.c.SetSmallInputTuning(on) }
 
 // SmallInputTuning reports whether the small-input tuning is on
