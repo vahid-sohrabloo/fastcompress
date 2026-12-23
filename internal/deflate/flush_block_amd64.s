@@ -24,6 +24,9 @@
 
 #include "textflag.h"
 
+DATA wsZero<>+0(SB)/8, $0
+GLOBL wsZero<>(SB), RODATA|NOPTR, $8
+
 // deflateCodes byte offsets: codewords.offset[0], lens[0] (litlen),
 // lens[lensOffsetStart] (offset); deflateLengthCodes: lens[0]. Asserted in
 // flush_block_amd64.go.
@@ -112,17 +115,19 @@ slow: \
 // * out_base, out_len argument slots (read in the byte-at-a-time branch).
 // * overrun: a 1-byte store to address 0 (a fault by design, never memory).
 // * block: in_next[0..3] in a group of 4 literals (in_next + 4 <= the end of
-//   the run) and in_next[0] for each of the last 1..3 (inside the run); in_next
+//   the run); for the last 1..3 of a run in_next[0..2] if in_next + 4 <=
+//   the end of block, else in_next[0] for each (inside the run); in_next
 //   then moves over the match; all inside block by the sum precondition.
+// * block_len argument slot (read).
 // * seqs: 8 bytes per sequence, up to the one with length 0 (inside the array).
 // * codes: codewords.litlen[lit] and lens[lit] (lit < 256 < 288),
 //   codewords.offset[offset_slot] and lens[288 + offset_slot] (offset_slot <=
 //   29 < 32); full: codewords[length], lens[length] (3 <= length <= 258 < 259);
 //   the read-only tables deflateOffsetSlotBase[offset_slot] (uint32 [30]) and
 //   deflateExtraOffsetBits[offset_slot] (uint8 [30]).
-// * The 0-byte frame (only the argument slots).
+// * The 8-byte frame: bend-8(SP) = &block[len(block)-4].
 // port of deflate_flush_block (output of the sequences list, with WRITE_MATCH)
-TEXT ·writeSequencesAsm(SB), NOSPLIT, $0-80
+TEXT ·writeSequencesAsm(SB), NOSPLIT, $8-80
 	MOVQ r+0(FP), DX
 	MOVQ out_base+8(FP), DI
 	MOVQ codes+32(FP), R9
@@ -134,6 +139,9 @@ TEXT ·writeSequencesAsm(SB), NOSPLIT, $0-80
 	ADDQ 16(DX), DI              // out_next
 	MOVQ 0(DX), AX               // bitbuf
 	MOVQ 8(DX), CX               // bitcount
+	MOVQ block_len+56(FP), DX
+	LEAQ -4(SI)(DX*1), DX
+	MOVQ DX, bend-8(SP)          // &block[len(block)-4]
 	LEAQ ·deflateOffsetSlotBase(SB), R14
 	LEAQ ·deflateExtraOffsetBits(SB), R15
 
@@ -160,13 +168,37 @@ lit4:
 tail:
 	TESTL R11, R11
 	JZ    nolits
+	CMPQ  SI, bend-8(SP)
+	JHI   lit1                   // fewer than 4 bytes of block left
+
+	// 1..3 literals without a branch on their number: the second and
+	// third are added with codeword and length 0 when not in the run.
+	ADDLIT(0)
+	MOVBLZX 1(SI), DX
+	MOVL    (R9)(DX*4), R13
+	MOVBLZX LENS(R9)(DX*1), DX
+	CMPL    R11, $2
+	CMOVQCS wsZero<>(SB), R13
+	CMOVLCS wsZero<>(SB), DX
+	ADDB
+	MOVBLZX 2(SI), DX
+	MOVL    (R9)(DX*4), R13
+	MOVBLZX LENS(R9)(DX*1), DX
+	CMPL    R11, $3
+	CMOVQCS wsZero<>(SB), R13
+	CMOVLCS wsZero<>(SB), DX
+	ADDB
+	ADDQ    R11, SI
+	JMP     tailflush
 
 lit1:
-	// 1..3 literals, then one flush.
+	// 1..3 literals near the end of the block, then one flush.
 	ADDLIT(0)
 	INCQ SI
 	DECL R11
 	JNZ  lit1
+
+tailflush:
 	FLUSH(slow2, back2)
 
 nolits:
