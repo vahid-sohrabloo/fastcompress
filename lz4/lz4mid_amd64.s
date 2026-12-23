@@ -9,49 +9,17 @@
 #include "textflag.h"
 
 // LZ4MID_hash8Ptr: ((le64 << 8) * 58295818150454627) >> (64-14), with the
-// shift folded into the multiplier (equal mod 2^64); R15 scratch
-#define HASH8(ptr, dst) \
-	MOVQ  (ptr), dst; \
-	MOVQ  $0xcf1bbcdcbfa56300, R15; \
+// shift folded into the multiplier (equal mod 2^64), held in R15
+#define HASH8AT(addr, dst) \
+	MOVQ  addr, dst; \
 	IMULQ R15, dst; \
 	SHRQ  $50, dst
 
 // LZ4MID_hash4Ptr: (le32 * 2654435761) >> (32-14)
-#define HASH4(ptr, dst) \
-	MOVL   (ptr), dst; \
+#define HASH4AT(addr, dst) \
+	MOVL   addr, dst; \
 	IMUL3L $-1640531535, dst, dst; \
 	SHRL   $18, dst
-
-// COUNTMATCH(ipreg, ipIndexReg, posReg, out): LZ4MID_countMatch without
-// external dictionary: 0 if ipIndex - pos > LZ4_DISTANCE_MAX or pos <
-// prefixIdx, else LZ4_count(ip, win + pos - prefixIdx, matchlimit). The
-// first 8 bytes are compared here (most candidates differ within them),
-// the rest by midCount. Clobbers AX, BX, CX, DX.
-#define COUNTMATCH(ipreg, ipIndexReg, posReg, out, slow, done) \
-	XORL  out, out; \
-	MOVL  ipIndexReg, AX; \
-	SUBL  posReg, AX; \
-	CMPL  AX, $65535; \
-	JHI   done; \
-	CMPL  posReg, R13; \
-	JLO   done; \
-	MOVL  posReg, BX; \
-	SUBL  R13, BX; \
-	ADDQ  R9, BX; \
-	LEAQ  -7(R12), AX; \
-	CMPQ  ipreg, AX; \
-	JHS   slow; \
-	MOVQ  (ipreg), AX; \
-	XORQ  (BX), AX; \
-	JEQ   slow; \
-	BSFQ  AX, out; \
-	SHRQ  $3, out; \
-	JMP   done; \
-slow: \
-	MOVQ  ipreg, AX; \
-	CALL  midCount<>(SB); \
-	MOVQ  CX, out; \
-done:
 
 // Frame slots
 #define F_OLIMIT 0
@@ -75,60 +43,25 @@ done:
 #define D_END   24
 #define D_MID   32
 
-// DICTCOUNT(ipreg, posReg, out, tmp, done): LZ4MID_countMatch's external
-// dictionary branch, pos < prefixIdx: 0 if pos < lowLimit, else
-// LZ4_count(ip, dictStart + pos - lowLimit, ip + min(prefixIdx - pos,
-// matchlimit - ip)). Clobbers AX, BX, CX, DX and tmp.
-#define DICTCOUNT(ipreg, posReg, out, tmp, done) \
+// DICTCOUNT(ipreg, posReg, out, done): LZ4MID_countMatch's external
+// dictionary branch, pos < prefixIdx: done (out unchanged) if pos <
+// lowLimit, else out = LZ4_count(ip, dictStart + pos - lowLimit, ip +
+// min(prefixIdx - pos, matchlimit - ip)). Clobbers AX, BX, CX, DX.
+#define DICTCOUNT(ipreg, posReg, out, done) \
 	CMPL  posReg, F_LOWLIM(SP); \
 	JLO   done; \
-	MOVL  R13, tmp; \
-	SUBL  posReg, tmp; \
-	ADDQ  ipreg, tmp; \
-	CMPQ  tmp, R12; \
-	CMOVQHI R12, tmp; \
+	MOVQ  R12, F_R12(SP); \
+	MOVL  R13, R12; \
+	SUBL  posReg, R12; \
+	ADDQ  ipreg, R12; \
+	CMPQ  R12, F_R12(SP); \
+	CMOVQHI F_R12(SP), R12; \
 	MOVL  posReg, BX; \
 	ADDQ  F_DICTB(SP), BX; \
-	MOVQ  R12, F_R12(SP); \
-	MOVQ  tmp, R12; \
 	MOVQ  ipreg, AX; \
 	CALL  midCount<>(SB); \
 	MOVQ  F_R12(SP), R12; \
-	MOVQ  CX, out; \
-	JMP   done
-
-// COUNTMATCHX(ipreg, ipIndexReg, posReg, out): LZ4MID_countMatch: 0 if
-// ipIndex - pos > LZ4_DISTANCE_MAX, DICTCOUNT if pos < prefixIdx, else
-// LZ4_count(ip, win + pos - prefixIdx, matchlimit). The first 8 bytes are
-// compared here (most candidates differ within them), the rest by
-// midCount. Clobbers AX, BX, CX, DX.
-#define COUNTMATCHX(ipreg, ipIndexReg, posReg, out, slow, dict, done) \
-	XORL  out, out; \
-	MOVL  ipIndexReg, AX; \
-	SUBL  posReg, AX; \
-	CMPL  AX, $65535; \
-	JHI   done; \
-	CMPL  posReg, R13; \
-	JLO   dict; \
-	MOVL  posReg, BX; \
-	SUBL  R13, BX; \
-	ADDQ  R9, BX; \
-	LEAQ  -7(R12), AX; \
-	CMPQ  ipreg, AX; \
-	JHS   slow; \
-	MOVQ  (ipreg), AX; \
-	XORQ  (BX), AX; \
-	JEQ   slow; \
-	BSFQ  AX, out; \
-	SHRQ  $3, out; \
-	JMP   done; \
-dict: \
-	DICTCOUNT(ipreg, posReg, out, AX, done); \
-slow: \
-	MOVQ  ipreg, AX; \
-	CALL  midCount<>(SB); \
-	MOVQ  CX, out; \
-done:
+	MOVQ  CX, out
 
 // func midCompressAsm(win []byte, ip, iend, prefixIdx int, t *uint32, dst []byte, olimit int, dict *byte, lowLimit int, d *midDictCtx) (nip, anchor, op, status, ml, md int)
 //
@@ -144,12 +77,12 @@ done:
 // returns 0; fillOutput: ip, anchor and op before the sequence, ml and md
 // its match length and distance).
 //
-// Registers: SI ip, DI op, R8 anchor, R9 win, R10 hash4 table, R11 mflimit,
-// R12 matchlimit, R13 prefixIdx, R14 ipIndex, R15 hash scratch; AX, BX, CX,
-// DX scratch; locals 0 olimit, 8 dstEnd, 16 ilimitIdx, 24 matchLength,
-// 32 matchDistance, 40 hash8 table, 48 dst, 56 and 64 the hash and the
-// candidate at ip+1, 72 and 80 the hash4 and its entry, 88 to 104 the
-// F_ slots.
+// Registers: SI ip, DI op, R8 anchor, R9 win - prefixIdx (index i is at
+// R9 + i), R10 hash4 table (hash8 at R10 + 65536), R11 mflimit (= matchlimit
+// - 7), R12 matchlimit, R13 prefixIdx, R14 ipIndex, R15 the hash8
+// multiplier; AX, BX, CX, DX scratch; locals 0 olimit, 8 dstEnd,
+// 16 ilimitIdx, 24 matchLength, 32 matchDistance, 48 dst, 56 and 64 the
+// hash and the candidate at ip+1, 88 to 168 the F_ slots.
 //
 // Preconditions (checked by midCompress): iend - ip >= LZ4_minLength,
 // iend <= len(win), and the input is the end of win (iend = len(win));
