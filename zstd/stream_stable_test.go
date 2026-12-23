@@ -204,51 +204,51 @@ func TestStreamStableContract(t *testing.T) {
 				return err
 			}
 			return e.WriteStable(bytes.Clone(src[:400000]))
-		}, errStableInput},
+		}, ErrStableInput},
 		{"other buffer before the first block", func() error {
 			if err := e.WriteStable(src[:1000]); err != nil {
 				return err
 			}
 			return e.WriteStable(bytes.Clone(src[:2000]))
-		}, errStableInput},
+		}, ErrStableInput},
 		{"other buffer reaching the first block", func() error {
 			if err := e.WriteStable(src[:1000]); err != nil {
 				return err
 			}
 			return e.WriteStable(bytes.Clone(src[:200000]))
-		}, errStableInput},
+		}, ErrStableInput},
 		{"other capacity", func() error {
 			if err := e.WriteStable(src[:300000]); err != nil {
 				return err
 			}
 			return e.WriteStable(src[:400000:400000])
-		}, errStableInput},
+		}, ErrStableInput},
 		{"shorter", func() error {
 			if err := e.WriteStable(src[:300000]); err != nil {
 				return err
 			}
 			return e.WriteStable(src[:200000])
-		}, errSrcSizeWrong},
+		}, ErrStableInput},
 		{"Write after WriteStable", func() error {
 			if err := e.WriteStable(src[:1000]); err != nil {
 				return err
 			}
 			_, err := e.Write(src[1000:2000])
 			return err
-		}, errStableMixed},
+		}, ErrStableMixed},
 		{"ReadFrom after WriteStable", func() error {
 			if err := e.WriteStable(src[:1000]); err != nil {
 				return err
 			}
 			_, err := e.ReadFrom(bytes.NewReader(src[1000:2000]))
 			return err
-		}, errStableMixed},
+		}, ErrStableMixed},
 		{"WriteStable after Write", func() error {
 			if _, err := e.Write(src[:1000]); err != nil {
 				return err
 			}
 			return e.WriteStable(src[:2000])
-		}, errStableMixed},
+		}, ErrStableMixed},
 	} {
 		e.Reset(&out)
 		if err := tc.run(); !errors.Is(err, tc.want) {

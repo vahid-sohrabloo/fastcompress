@@ -1813,10 +1813,6 @@ func (c *cctx) compressStream2(dst []byte, in []byte, op endDirective) ([]byte, 
 	return dst, consumed, c.outBuffContentSize - c.outBuffFlushedSize, nil // remaining to flush
 }
 
-// errStableInput is returned when the input of a stable-input frame is not
-// the frame's buffer. C: ERROR(stabilityCondition_notRespected)
-var errStableInput = errors.New("zstd: stable input buffer changed during a frame")
-
 // setStableIn selects stable input for the next frame and forgets the
 // previous frame's input. C: ZSTD_CCtx_setParameter(ZSTD_c_stableInBuffer),
 // with the caller starting from a new ZSTD_inBuffer. C keeps
@@ -1837,7 +1833,7 @@ func sameBuffer(a, b []byte) bool {
 // (setStableIn): src is C's ZSTD_inBuffer src and size, the frame's whole
 // input so far, and its pos (the input consumed) is kept here, as only C
 // updates it. Every call of a frame passes the same buffer (sameBuffer),
-// at least as long as the consumed input, else errStableInput. The output
+// at least as long as the consumed input, else ErrStableInput. The output
 // is as for compressStream2; with eContinue a call ends when all of src
 // is consumed (C pretends so for a last partial block, which it compresses
 // at the next call from src) or dst is full. It returns the bytes still to
@@ -1852,7 +1848,7 @@ func sameBuffer(a, b []byte) bool {
 func (c *cctx) compressStream2Stable(dst, src []byte, op endDirective) ([]byte, int, error) {
 	pos := c.expectedInPos
 	if pos > len(src) {
-		return dst, 0, errSrcSizeWrong // invalid input buffer
+		return dst, 0, ErrStableInput // C: srcSize_wrong (invalid input buffer)
 	}
 	// transparent initialization stage
 	if c.streamStage == zcssInit {
@@ -1861,7 +1857,7 @@ func (c *cctx) compressStream2Stable(dst, src []byte, op endDirective) ([]byte, 
 		if c.requestedParams.inBufferStable && op == eContinue && totalInputSize < blockSizeMax {
 			// not even reached one block yet
 			if c.stableInNotConsumed != 0 && !sameBuffer(src, c.expectedIn) {
-				return dst, 0, errStableInput // wrong src pointer
+				return dst, 0, ErrStableInput // wrong src pointer
 			}
 			// pretend input was consumed, to give a sense forward progress,
 			// but keep track of position from where compression shall
@@ -1874,7 +1870,7 @@ func (c *cctx) compressStream2Stable(dst, src []byte, op endDirective) ([]byte, 
 		// C starts the frame from whatever src it is given here; the
 		// input held back above must be in it.
 		if c.stableInNotConsumed != 0 && !sameBuffer(src, c.expectedIn) {
-			return dst, 0, errStableInput
+			return dst, 0, ErrStableInput
 		}
 		if err := c.initCompressStream2(op, totalInputSize, true); err != nil {
 			return dst, 0, err
@@ -1882,7 +1878,7 @@ func (c *cctx) compressStream2Stable(dst, src []byte, op endDirective) ([]byte, 
 		c.expectedIn = src
 	}
 	if !sameBuffer(src, c.expectedIn) {
-		return dst, 0, errStableInput
+		return dst, 0, ErrStableInput
 	}
 	// compression stage
 	var err error

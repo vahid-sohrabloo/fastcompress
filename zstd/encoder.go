@@ -106,10 +106,6 @@ var errNilWriter = errors.New("zstd: Encoder has no io.Writer (use Reset to set 
 // Encoder was not created by NewWriter.
 var errEncoderZero = errors.New("zstd: Encoder not initialized (use NewWriter to create one)")
 
-// errStableMixed is returned by Write and ReadFrom in a frame started by
-// WriteStable, and by WriteStable in a frame started by Write or ReadFrom.
-var errStableMixed = errors.New("zstd: Write and WriteStable cannot be mixed in one frame")
-
 // NewWriter will create a new Zstandard encoder.
 // If the encoder will be used for encoding blocks a nil writer can be used.
 func NewWriter(w io.Writer, opts ...EOption) (*Encoder, error) {
@@ -320,7 +316,7 @@ func (e *Encoder) Write(p []byte) (n int, err error) {
 		return 0, errNilWriter
 	}
 	if s.started && s.stable {
-		s.err = errStableMixed
+		s.err = ErrStableMixed
 		return 0, s.err
 	}
 	c := e.startFrame(false)
@@ -356,8 +352,9 @@ func (e *Encoder) Write(p []byte) (n int, err error) {
 // the new input. Flush and Close continue from it. The bytes passed must
 // not change until Close or Reset returns; the Encoder keeps a reference to
 // the buffer until its next frame starts. A different buffer or a shorter
-// length returns an error (C: stabilityCondition_notRespected), as does
-// mixing Write or ReadFrom with WriteStable in one frame; errors are sticky
+// length returns ErrStableInput (C: stabilityCondition_notRespected, and
+// srcSize_wrong for the length), and mixing Write or ReadFrom with
+// WriteStable in one frame returns ErrStableMixed; errors are sticky
 // until Reset. A changed byte is not detected: the output is then
 // undefined (it may not decompress to the input), but memory-safe.
 //
@@ -387,7 +384,7 @@ func (e *Encoder) WriteStable(in []byte) error {
 		return errNilWriter
 	}
 	if s.started && !s.stable {
-		s.err = errStableMixed
+		s.err = ErrStableMixed
 		return s.err
 	}
 	c := e.startFrame(true)
@@ -424,7 +421,7 @@ func (e *Encoder) ReadFrom(r io.Reader) (n int64, err error) {
 		return 0, err
 	}
 	if s.started && s.stable {
-		s.err = errStableMixed
+		s.err = ErrStableMixed
 		return 0, s.err
 	}
 	if e.async() {
