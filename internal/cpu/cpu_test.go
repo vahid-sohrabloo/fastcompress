@@ -16,6 +16,20 @@ func TestDisableBMI2(t *testing.T) {
 	}
 }
 
+func TestDisableSSSE3(t *testing.T) {
+	saved := X86.HasSSSE3
+	defer func() { X86.HasSSSE3 = saved }()
+	X86.HasSSSE3 = true
+	restore := DisableSSSE3()
+	if X86.HasSSSE3 {
+		t.Fatal("HasSSSE3 still set")
+	}
+	restore()
+	if !X86.HasSSSE3 {
+		t.Fatal("HasSSSE3 not restored")
+	}
+}
+
 func TestDisableAVX2(t *testing.T) {
 	saved := X86.HasAVX2
 	defer func() { X86.HasAVX2 = saved }()

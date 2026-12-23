@@ -139,7 +139,7 @@
 // # Assembly and speed
 //
 // On amd64, unless built with the noasm or purego tag, assembly replaces
-// the Go code of the decoder's fast loop (on CPUs with BMI2 only), the
+// the Go code of the decoder's fast loop (on CPUs with BMI2 and SSSE3), the
 // level 1 loop, the greedy, lazy and lazy2 loops of levels 2..9, the block
 // flush's sequence writer, the match finder's table init and rebase, and,
 // for the near-optimal levels 10..12, the binary-tree match finding loop

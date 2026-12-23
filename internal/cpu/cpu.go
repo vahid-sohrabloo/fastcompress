@@ -7,12 +7,13 @@ package cpu
 import "fmt"
 
 // X86 holds the features detected at start-up. Tests may clear them (see
-// DisableBMI2 and DisableAVX2) to exercise the baseline paths.
+// DisableBMI2, DisableSSSE3 and DisableAVX2) to exercise the baseline paths.
 var X86 struct {
 	HasBMI1   bool // TZCNT, ANDN, ...
 	HasBMI2   bool // SHLX, SHRX, BZHI, ...
 	HasAVX2   bool // 256-bit integer SIMD (OS support for YMM state checked)
 	HasPOPCNT bool // POPCNT
+	HasSSSE3  bool // PSHUFB, ...
 }
 
 // DisableBMI2 clears HasBMI2 and returns a function that restores it.
@@ -20,6 +21,13 @@ func DisableBMI2() (restore func()) {
 	old := X86.HasBMI2
 	X86.HasBMI2 = false
 	return func() { X86.HasBMI2 = old }
+}
+
+// DisableSSSE3 clears HasSSSE3 and returns a function that restores it.
+func DisableSSSE3() (restore func()) {
+	old := X86.HasSSSE3
+	X86.HasSSSE3 = false
+	return func() { X86.HasSSSE3 = old }
 }
 
 // DisableAVX2 clears HasAVX2 and returns a function that restores it.

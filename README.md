@@ -426,8 +426,8 @@ streams: 0.5-2% larger). Compressible data is compressed as with
 ### Assembly
 
 On amd64 (unless built with `-tags noasm` or `purego`) assembly replaces
-the Go code of the decoder's fast loop (only on CPUs with BMI2, as
-libdeflate's own BMI2 decoder; other CPUs run the Go loop), the level 1
+the Go code of the decoder's fast loop (only on CPUs with BMI2 and SSSE3,
+as libdeflate's own BMI2 decoder; other CPUs run the Go loop), the level 1
 loop, the greedy / lazy / lazy2 loops of levels 2..9 with the hash-chain
 match finder, the sequence writer of the block flush, the match finder's
 table init / rebase (SSE2), and, for the near-optimal levels 10..12, the

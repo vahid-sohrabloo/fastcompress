@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"fmt"
 	"math/rand/v2"
+	"runtime"
 	"testing"
 
 	"github.com/vahid-sohrabloo/fastcompress/internal/cpu"
@@ -16,10 +17,12 @@ import (
 // decode is run with the assembly off (the Go fast loop, on ordinary heap
 // buffers) and on, with src and dst flush against PROT_NONE guard pages
 // (both after the end and before the start), so that an access past either
-// end faults. The result code, actual in/out counts and the whole dst
-// buffer, including the bytes past the output that the match-copy overrun
-// writes, must be identical. In builds or on CPUs without the assembly the
-// comparisons run the Go loop twice.
+// end faults. The result code, actual in/out counts and the output bytes
+// must be identical, and the whole dst buffer, including the bytes past the
+// output that the match-copy overrun writes, unless the stream has a match
+// with offset 2..15 on amd64 (see sameAs). In
+// builds or on CPUs without the assembly the comparisons run the Go loop
+// twice.
 
 // withDeflateAsm runs fn with every registered assembly routine switched on
 // (when available, per cpu.X86 now) or off, then restores the switches.
@@ -64,6 +67,37 @@ type asmEquivResult struct {
 	dst       []byte
 }
 
+// sameAs reports whether a and b, decodes of the same stream into dst
+// buffers of the same size, agree: result, counts and the whole dst. The
+// amd64 fast loop copies matches with offsets 2..15 in 16-byte pattern
+// stores, which write the same match bytes as the Go loop's words but a
+// different overrun past the match (bytes the next items overwrite), so
+// unless strict only the output is compared: dst[:nOut] (all of dst when
+// exact) after a success, nothing after an error.
+func (a asmEquivResult) sameAs(b asmEquivResult, exact, strict bool) bool {
+	if a.res != b.res || a.nIn != b.nIn || a.nOut != b.nOut {
+		return false
+	}
+	if strict {
+		return bytes.Equal(a.dst, b.dst)
+	}
+	if a.res != libdeflateSuccess {
+		return true
+	}
+	n := a.nOut
+	if exact {
+		n = len(a.dst)
+	}
+	return bytes.Equal(a.dst[:n], b.dst[:n])
+}
+
+// strictOverrun reports whether the asm and Go decodes of src must agree on
+// the whole dst: off amd64, or when no match with offset 2..15 can run
+// (shortOffsetMatch).
+func strictOverrun(src []byte) bool {
+	return runtime.GOARCH != "amd64" || !shortOffsetMatch(src)
+}
+
 // decodeInto copies src to in (len(in) == len(src)), fills dst, decodes with
 // a fresh Decompressor (actual_in always requested; actual_out unless
 // exact) and returns the result with a copy of dst.
@@ -82,6 +116,7 @@ func (b *asmEquivBufs) check(t testing.TB, name string, src []byte, dstSize int,
 	if len(src) > len(b.heapIn) || dstSize > len(b.heapOut) {
 		t.Fatalf("%s: %d/%d bytes exceed the buffers (%d/%d)", name, len(src), dstSize, len(b.heapIn), len(b.heapOut))
 	}
+	strict := strictOverrun(src)
 	var want asmEquivResult
 	withDeflateAsm(false, func() {
 		want = decodeInto(b.heapIn[:len(src):len(src)], b.heapOut[:dstSize:dstSize], src, exact)
@@ -95,7 +130,7 @@ func (b *asmEquivBufs) check(t testing.TB, name string, src []byte, dstSize int,
 			{"before", b.inBefore[:len(src):len(src)], b.outBefore[:dstSize:dstSize]},
 		} {
 			got := decodeInto(l.in, l.dst, src, exact)
-			if got.res != want.res || got.nIn != want.nIn || got.nOut != want.nOut || !bytes.Equal(got.dst, want.dst) {
+			if !got.sameAs(want, exact, strict) {
 				t.Fatalf("%s (%d bytes, dst %d, exact %v, guard %s): asm result=%d in=%d out=%d, Go result=%d in=%d out=%d, dst equal %v",
 					name, len(src), dstSize, exact, l.layout, got.res, got.nIn, got.nOut, want.res, want.nIn, want.nOut,
 					bytes.Equal(got.dst, want.dst))
@@ -190,6 +225,20 @@ func offsetStreams() []diffStream {
 		}
 		ss = append(ss, diffStream{fmt.Sprintf("offsets/final=%v", final), w.bytes(), len(tokOutput(nil, toks))})
 	}
+	// Every length 3..48 and 240..258 at offsets 2..15 (the amd64 pattern
+	// copy), each after a literal.
+	toks := litsOf(rndBytes(78, 32))
+	for o := 2; o < 16; o++ {
+		for l := 3; l <= deflateMaxMatchLen; l++ {
+			if l > 48 && l < 240 {
+				continue
+			}
+			toks = append(toks, lit(byte(r.Uint64())), match(l, o))
+		}
+	}
+	var w bitWriter
+	w.static(true, toks)
+	ss = append(ss, diffStream{"offsets/pattern", w.bytes(), len(tokOutput(nil, toks))})
 	return ss
 }
 
@@ -511,7 +560,7 @@ func (b *asmEquivBufs) checkChunked(t testing.TB, name string, src []byte, dstSi
 // FuzzDeflateAsmEquiv decodes arbitrary bytes (data[0] selects the dst size
 // and exact mode, as in FuzzDecompress) with the assembly fast loop off and
 // on, src and dst against guard pages, and requires identical results and
-// dst bytes (asmEquivBufs.check), and the same for the stream decoder
+// output (asmEquivBufs.check), and the same for the stream decoder
 // (fuzzStreamAsm). Seeds: FuzzDecompress's, corpus streams at
 // every level, the margin and offset streams.
 func FuzzDeflateAsmEquiv(f *testing.F) {
