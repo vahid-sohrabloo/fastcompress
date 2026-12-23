@@ -5,9 +5,10 @@ package deflate
 import "github.com/vahid-sohrabloo/fastcompress/internal/cpu"
 
 // useFastloopAsm selects the assembly fast loop of decompressDefault and
-// decompressStream, which on amd64 needs BMI2 (SHRX/SHLX/BZHI). Without
-// BMI2 the Go fast loop runs, as C runs deflate_decompress_default when
-// HAVE_BMI2 is false; the result is the same either way.
+// decompressStream, which on amd64 needs BMI2 (SHRX/SHLX/BZHI) and SSSE3
+// (PSHUFB). Without them the Go fast loop runs, as C runs
+// deflate_decompress_default when HAVE_BMI2 is false; the result is the
+// same either way.
 var useFastloopAsm bool
 
 func init() {
@@ -15,7 +16,7 @@ func init() {
 }
 
 // fastloopAsmAvailable reports whether the CPU runs the assembly fast loop.
-func fastloopAsmAvailable() bool { return cpu.X86.HasBMI2 }
+func fastloopAsmAvailable() bool { return cpu.X86.HasBMI2 && cpu.X86.HasSSSE3 }
 
 // The refill thresholds of the offset decode, which the assembly has as
 // literals (decompress_fastloop_amd64.s, OFFSET_SUB_REFILL and

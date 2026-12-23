@@ -20,12 +20,14 @@ import (
 // flush against PROT_NONE guard pages, after the end and before the
 // start), and every call's result, counts, stream state and whole output
 // window (with the bytes past the output that the match-copy overrun
-// writes) must be identical, as must the reader's slow rerun after
-// libdeflateBadData. Then the StreamReader itself, through every source
-// kind, with the assembly off and on: output, error, corrupt offset,
-// decoder calls and the input left must be identical, and agree with the
-// whole-buffer decoder (and that with libdeflate). In builds or on CPUs
-// without the assembly the comparisons run the Go loop twice.
+// writes; only up to the output end for a stream with a match of offset
+// 2..15 on amd64, see asmEquivResult.sameAs) must be identical, as must the
+// reader's slow rerun after libdeflateBadData. Then the StreamReader
+// itself, through every source kind, with the assembly off and on: output,
+// error, corrupt offset, decoder calls and the input left must be
+// identical, and agree with the whole-buffer decoder (and that with
+// libdeflate). In builds or on CPUs without the assembly the comparisons
+// run the Go loop twice.
 
 // Layouts of the buffers of a stream trace.
 const (
@@ -168,14 +170,20 @@ func (b *streamEquivBufs) trace(t testing.TB, src, dict []byte, step, room func(
 }
 
 // sameTrace fails unless got and want are identical call by call.
-func sameTrace(t testing.TB, name string, got, want streamTraceResult) {
+// Unless strict (strictOverrun), only each window's output, up to the
+// call's nOut, is compared.
+func sameTrace(t testing.TB, name string, got, want streamTraceResult, strict bool) {
 	t.Helper()
 	for i := range min(len(got.calls), len(want.calls)) {
 		g, w := got.calls[i], want.calls[i]
-		if g.res != w.res || g.nIn != w.nIn || g.nOut != w.nOut || g.s != w.s || !bytes.Equal(g.win, w.win) {
+		gw, ww := g.win, w.win
+		if !strict {
+			gw, ww = gw[:min(g.nOut, len(gw))], ww[:min(w.nOut, len(ww))]
+		}
+		if g.res != w.res || g.nIn != w.nIn || g.nOut != w.nOut || g.s != w.s || !bytes.Equal(gw, ww) {
 			t.Fatalf("%s: call %d of %d: asm result=%d in=%d out=%d state %+v, Go result=%d in=%d out=%d state %+v, "+
 				"window equal %v", name, i, len(want.calls), g.res, g.nIn, g.nOut, g.s, w.res, w.nIn, w.nOut, w.s,
-				bytes.Equal(g.win, w.win))
+				bytes.Equal(gw, ww))
 		}
 	}
 	if len(got.calls) != len(want.calls) || got.err != want.err || got.nIn != want.nIn || !bytes.Equal(got.out, want.out) {
@@ -209,6 +217,7 @@ func checkStreamAsm(t testing.TB, b *streamEquivBufs, name string, src, dict []b
 	plans []streamPlan, chunks []int) streamTraceResult {
 	t.Helper()
 	defer func(c int) { fastloopChunk = c }(fastloopChunk)
+	strict := strictOverrun(src)
 	var first streamTraceResult
 	for pi, p := range plans {
 		feed := func() (func() int, func() int) {
@@ -229,7 +238,7 @@ func checkStreamAsm(t testing.TB, b *streamEquivBufs, name string, src, dict []b
 				for _, l := range []int{layoutAfter, layoutBefore} {
 					step, room := feed()
 					sameTrace(t, fmt.Sprintf("%s/%s/chunk%d/layout%d", name, p.name, c, l), b.trace(t, src, dict, step,
-						room, l, limit), want)
+						room, l, limit), want, strict)
 				}
 			}
 		})

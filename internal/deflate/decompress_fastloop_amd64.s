@@ -6,8 +6,11 @@
 // is the Go fast loop of decompress_generic.go step for step: the same
 // refills, preloads, consumption order, reads and writes. The differences
 // are the entry and exit (offsets turned into pointers and back, the state
-// passed as arguments and results) and two match copies that move 16 bytes
-// at a time over exactly the byte ranges of the Go loop's 8-byte words.
+// passed as arguments and results), two match copies that move 16 bytes
+// at a time over exactly the byte ranges of the Go loop's 8-byte words
+// (offset >= 16 and offset 1), and the copy of offsets 2..15, which stores
+// a 16-byte pattern (PSHUFB): the same match bytes as the Go loop's words,
+// but a different overrun past the match end, which later items overwrite.
 
 #include "textflag.h"
 
@@ -28,7 +31,7 @@
 // gain was lost (median about half; dickens 96%, mozilla 88%, ooffice 80%,
 // tar/16K 42%, nci 32%; i9-13900H).
 // This is tuned on one microarchitecture and may not carry over. The two
-// copy loops entered by falling through (copySmall, copy1Loop) are reached
+// copy loops entered by falling through (copyPattern, copy1Loop) are reached
 // by a JMP over their padding, so the NOPs never execute (no measurable
 // difference either way).
 
@@ -89,12 +92,44 @@
 	SHRL  $16, AX; \
 	ADDQ  AX, dst
 
-// Copy one 8-byte word src -> dst and advance both by step.
-#define WORD(step) \
-	MOVQ (CX), R14; \
-	MOVQ R14, (AX); \
-	ADDQ step, CX; \
-	ADDQ step, AX
+// Pattern copy table for 2 <= offset < 16: bytes 16 * offset + i (i < 16)
+// hold i % offset, byte 256 + offset the store step 16 / offset * offset
+// (the largest multiple of offset <= 16). Rows 0 and 1 are unused.
+DATA pattern<>+0(SB)/8, $0x0000000000000000
+DATA pattern<>+8(SB)/8, $0x0000000000000000
+DATA pattern<>+16(SB)/8, $0x0000000000000000
+DATA pattern<>+24(SB)/8, $0x0000000000000000
+DATA pattern<>+32(SB)/8, $0x0100010001000100
+DATA pattern<>+40(SB)/8, $0x0100010001000100
+DATA pattern<>+48(SB)/8, $0x0100020100020100
+DATA pattern<>+56(SB)/8, $0x0002010002010002
+DATA pattern<>+64(SB)/8, $0x0302010003020100
+DATA pattern<>+72(SB)/8, $0x0302010003020100
+DATA pattern<>+80(SB)/8, $0x0201000403020100
+DATA pattern<>+88(SB)/8, $0x0004030201000403
+DATA pattern<>+96(SB)/8, $0x0100050403020100
+DATA pattern<>+104(SB)/8, $0x0302010005040302
+DATA pattern<>+112(SB)/8, $0x0006050403020100
+DATA pattern<>+120(SB)/8, $0x0100060504030201
+DATA pattern<>+128(SB)/8, $0x0706050403020100
+DATA pattern<>+136(SB)/8, $0x0706050403020100
+DATA pattern<>+144(SB)/8, $0x0706050403020100
+DATA pattern<>+152(SB)/8, $0x0605040302010008
+DATA pattern<>+160(SB)/8, $0x0706050403020100
+DATA pattern<>+168(SB)/8, $0x0504030201000908
+DATA pattern<>+176(SB)/8, $0x0706050403020100
+DATA pattern<>+184(SB)/8, $0x04030201000a0908
+DATA pattern<>+192(SB)/8, $0x0706050403020100
+DATA pattern<>+200(SB)/8, $0x030201000b0a0908
+DATA pattern<>+208(SB)/8, $0x0706050403020100
+DATA pattern<>+216(SB)/8, $0x0201000c0b0a0908
+DATA pattern<>+224(SB)/8, $0x0706050403020100
+DATA pattern<>+232(SB)/8, $0x01000d0c0b0a0908
+DATA pattern<>+240(SB)/8, $0x0706050403020100
+DATA pattern<>+248(SB)/8, $0x000e0d0c0b0a0908
+DATA pattern<>+256(SB)/8, $0x0e0c0f100f100000
+DATA pattern<>+264(SB)/8, $0x0f0e0d0c0b0a0910
+GLOBL pattern<>(SB), RODATA|NOPTR, $272
 
 // BOUNDS:
 // (1) Entry: decompressDefault calls this only when in_next < in_fastloop_end
@@ -118,19 +153,26 @@
 //     page) check the assembly.
 // (3) Output writes: literals at out_next, at most 3 per iteration (2 extra
 //     + 1 in lieu of the item); a match writes from out_next to at most
-//     out_next + length rounded up to its round size (40, 32 or 2 * offset
-//     for offset < 8) - the word overrun of C. Worst case lit, lit, a
-//     258-byte offset-1 match: 2 + 288 = 290 < 299 bytes from the out_next
-//     of the loop test, 9 bytes of slack: every write ends at or before
-//     len(out) - 10, below out + len(out). The 16-byte
-//     moves (offset >= 16 and offset 1) store exactly the ranges of the Go
-//     loop's words. TestFastloopOutputMargin and FuzzDeflateAsmEquiv (out
-//     against a guard page) check it.
+//     out_next + length rounded up to its round size (40 for offset >= 16,
+//     32 for offset 1) - the word overrun of C - or, for 2 <= offset < 16,
+//     to at most out_next + length + 15 (16-byte stores that start below
+//     out_next + length). Worst case lit, lit, a 258-byte offset-1 match:
+//     2 + 288 = 290 < 299 bytes from the out_next of the loop test, 9
+//     bytes of slack: every write ends at or before len(out) - 10, below
+//     out + len(out). The 16-byte moves of offset >= 16 and offset 1 store
+//     exactly the ranges of the Go loop's words; the pattern stores write
+//     the match bytes (period offset) and a different overrun.
+//     TestFastloopOutputMargin and FuzzDeflateAsmEquiv (out against a
+//     guard page) check it.
 // (4) Match source reads start at src = out_next - offset with offset <=
 //     out_next - out checked first (else exit with fastloopBadData before
 //     any copy), so src >= out; they end below the write end (src < dst).
 //     A 16-byte load at src + k (offset >= 16) only reads bytes before
-//     dst + k, already final, as the Go words do.
+//     dst + k, already final, as the Go words do. For 2 <= offset < 16 the
+//     one 16-byte load at src ends at src + 15 <= dst + 13, below the
+//     write end of (3); only its first offset bytes, all before dst (final),
+//     reach the pattern (PSHUFB indices i % offset < offset). The pattern
+//     table reads are at 32..271 of its 272 bytes.
 // (5) Table reads: the litlen main index is bzhi(bitbuf, tablebits) <
 //     2^11 <= LITLEN_ENOUGH (tablebits is clamped to 11 at entry; it is
 //     always <= LITLEN_TABLEBITS = 11, buildDecodeTable); the offset main
@@ -276,25 +318,33 @@ offsetEntry:
 
 	CMPQ R15, $16
 	JAE  copy16
-	CMPQ R15, $8
-	JAE  copy8
 	CMPQ R15, $1
 	JEQ  copy1
 
-	// 2 <= offset < 8: words stepping by offset, two at first, then two
-	// per round while dst < out_next.
-	WORD(R15)
-	WORD(R15)
-	JMP copySmall
+	// 2 <= offset < 16: the offset bytes before dst repeated over 16 bytes
+	// (PSHUFB with indices i % offset), stored every step bytes (a
+	// multiple of offset, 9..16, so each store starts at phase 0 of the
+	// pattern), the first unconditionally (it covers 16 >= 3 bytes, the
+	// shortest match), then while dst < out_next: byte k of the match is
+	// src[k % offset], as with the Go loop's words. The load at src is
+	// BOUNDS (4).
+	MOVOU   (CX), X0
+	LEAQ    pattern<>(SB), CX
+	MOVQ    R15, R14
+	SHLQ    $4, R14
+	MOVOU   (CX)(R14*1), X1
+	PSHUFB  X1, X0
+	MOVBQZX 256(CX)(R15*1), R14
+	JMP     copyPattern
 
 	PCALIGN $16
 
-copySmall:
-	WORD(R15)
-	WORD(R15)
-	CMPQ AX, DI
-	JCS  copySmall
-	JMP  cond
+copyPattern:
+	MOVOU X0, (AX)
+	ADDQ  R14, AX
+	CMPQ  AX, DI
+	JCS   copyPattern
+	JMP   cond
 
 	PCALIGN $16
 
@@ -314,17 +364,6 @@ copy16:
 	JMP   cond
 
 	PCALIGN $16
-
-copy8:
-	// 8 <= offset < 16: five words per round, the first unconditionally.
-	WORD($8)
-	WORD($8)
-	WORD($8)
-	WORD($8)
-	WORD($8)
-	CMPQ AX, DI
-	JCS  copy8
-	JMP  cond
 
 copy1:
 	// offset == 1: the byte repeated, 32 bytes per round, the first
