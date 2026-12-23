@@ -24,9 +24,10 @@ import (
 // depend on how input is split between ZSTD_e_continue calls; flushes,
 // and where Close falls, do matter). A Write of no bytes makes no call; a
 // stream with nothing written produces no output unless WithZeroFrames is
-// set. An Encoder must not be used for streaming from several goroutines
-// at once, and ResetWithOptions must not run while EncodeAll calls are
-// running.
+// set. WriteStable is Write for input the caller keeps in place (C's
+// ZSTD_c_stableInBuffer). An Encoder must not be used for streaming from
+// several goroutines at once, and ResetWithOptions must not run while
+// EncodeAll calls are running.
 //
 // With WithConcurrentBlocks and WithEncoderConcurrency(n) above 1, the
 // stream is C's multithreaded compressor with ZSTD_c_nbWorkers = n
@@ -75,6 +76,7 @@ type encStream struct {
 	readBuf  []byte    // ReadFrom's input buffer
 	err      error     // sticky error, cleared by Reset
 	started  bool      // a frame is open: data was written since Reset
+	stable   bool      // the open frame was started by WriteStable
 	closed   bool      // Close succeeded; cleared by Reset
 	pledged  int64     // content size from ResetContentSize; < 0 unknown
 	nWritten int64     // bytes written to w since Reset, for padding
@@ -103,6 +105,10 @@ var errNilWriter = errors.New("zstd: Encoder has no io.Writer (use Reset to set 
 // errEncoderZero is returned (or, by EncodeAll, panicked with) when an
 // Encoder was not created by NewWriter.
 var errEncoderZero = errors.New("zstd: Encoder not initialized (use NewWriter to create one)")
+
+// errStableMixed is returned by Write and ReadFrom in a frame started by
+// WriteStable, and by WriteStable in a frame started by Write or ReadFrom.
+var errStableMixed = errors.New("zstd: Write and WriteStable cannot be mixed in one frame")
 
 // NewWriter will create a new Zstandard encoder.
 // If the encoder will be used for encoding blocks a nil writer can be used.
@@ -313,7 +319,11 @@ func (e *Encoder) Write(p []byte) (n int, err error) {
 	if s.w == nil {
 		return 0, errNilWriter
 	}
-	c := e.startFrame()
+	if s.started && s.stable {
+		s.err = errStableMixed
+		return 0, s.err
+	}
+	c := e.startFrame(false)
 	if e.async() {
 		return s.writeAsync(p)
 	}
@@ -329,6 +339,68 @@ func (e *Encoder) Write(p []byte) (n int, err error) {
 		}
 		if n == len(p) {
 			return n, nil
+		}
+	}
+}
+
+// WriteStable is Write for input that the caller keeps in place until the
+// frame ends: the Encoder compresses it from where it is instead of
+// copying it into its window buffer (C: ZSTD_compressStream2 with
+// ZSTD_e_continue and ZSTD_c_stableInBuffer set). in is all input of the
+// frame so far (C: the ZSTD_inBuffer's src and size).
+//
+// The first WriteStable after NewWriter, Reset or Close starts a frame from
+// in. Every later WriteStable of that frame must pass the same buffer, as
+// buf[:n] of one buffer gives (the same first byte and capacity), with a
+// length that does not decrease; the bytes after the previous length are
+// the new input. Flush and Close continue from it. The bytes passed must
+// not change until Close or Reset returns. A different buffer or a shorter
+// length returns an error (C: stabilityCondition_notRespected), as does
+// mixing Write or ReadFrom with WriteStable in one frame; errors are sticky
+// until Reset. A changed byte is not detected: the output is then
+// undefined (it may not decompress to the input), but memory-safe.
+//
+// Each call compresses the full blocks (128 KiB) it completes; the rest
+// waits for a later call, Flush or Close. The output is C's for the same
+// calls in this mode, which differs from Write's: the window is the
+// caller's buffer, so it never wraps (Write's window buffer does, after
+// which C and this port match against the older part more slowly), and
+// with less than 128 KiB written before the first Flush or Close the
+// parameters are chosen when that call comes (at Close, for the size
+// written, which the frame header then records). WriteStable always runs on
+// the calling goroutine; with WithConcurrentBlocks the jobs copy the input
+// as with Write, as C's do.
+func (e *Encoder) WriteStable(in []byte) error {
+	if e.cctxs == nil {
+		return errEncoderZero
+	}
+	s := &e.s
+	s.collect(false)
+	if err := s.check(); err != nil {
+		return err
+	}
+	if len(in) == 0 {
+		return nil
+	}
+	if s.w == nil {
+		return errNilWriter
+	}
+	if s.started && !s.stable {
+		s.err = errStableMixed
+		return s.err
+	}
+	c := e.startFrame(true)
+	for {
+		out, _, err := c.compressStream2Stable(s.out[:0], in, eContinue)
+		if err == nil {
+			err = s.write(out)
+		}
+		if err != nil {
+			s.err = err
+			return err
+		}
+		if c.expectedInPos == len(in) {
+			return nil
 		}
 	}
 }
@@ -349,6 +421,10 @@ func (e *Encoder) ReadFrom(r io.Reader) (n int64, err error) {
 	s.collect(false)
 	if err := s.check(); err != nil {
 		return 0, err
+	}
+	if s.started && s.stable {
+		s.err = errStableMixed
+		return 0, s.err
 	}
 	if e.async() {
 		return e.readFromAsync(r)
@@ -430,7 +506,7 @@ func (e *Encoder) Close() error {
 		if s.w == nil {
 			return errNilWriter
 		}
-		e.startFrame()
+		e.startFrame(false)
 	}
 	if err := s.settle(); err != nil {
 		return err
@@ -531,8 +607,9 @@ func (s *encStream) check() error {
 // startFrame returns the stream's context, making it ready for a new
 // frame if none is open (C: the ZSTD_CCtx_reset and
 // ZSTD_CCtx_setPledgedSrcSize calls of Reset and ResetContentSize, made
-// when the stream's first data arrives).
-func (e *Encoder) startFrame() *cctx {
+// when the stream's first data arrives), with stable input (WriteStable)
+// or not.
+func (e *Encoder) startFrame(stable bool) *cctx {
 	s := &e.s
 	if s.c == nil {
 		s.c = e.newCCtx()
@@ -540,8 +617,10 @@ func (e *Encoder) startFrame() *cctx {
 	}
 	if !s.started {
 		s.started = true
+		s.stable = stable
 		s.c.reset()
 		e.configure(s.c)
+		s.c.setStableIn(stable)
 		if s.pledged > 0 {
 			s.c.setPledgedSrcSize(uint64(s.pledged))
 		}
@@ -554,7 +633,15 @@ func (e *Encoder) startFrame() *cctx {
 func (e *Encoder) drain(op endDirective) error {
 	s := &e.s
 	for {
-		out, _, remaining, err := s.c.compressStream2(s.out[:0], nil, op)
+		var out []byte
+		var remaining int
+		var err error
+		if s.stable {
+			// C: the frame's input buffer, all of it consumed
+			out, remaining, err = s.c.compressStream2Stable(s.out[:0], s.c.expectedIn, op)
+		} else {
+			out, _, remaining, err = s.c.compressStream2(s.out[:0], nil, op)
+		}
 		if err == nil {
 			err = s.write(out)
 		}
@@ -608,7 +695,7 @@ func (e *Encoder) readFromAsync(r io.Reader) (n int64, err error) {
 			if s.w == nil {
 				return n, errNilWriter
 			}
-			e.startFrame()
+			e.startFrame(false)
 			s.fill = s.fill[:len(s.fill)+nr]
 			n += int64(nr)
 			if len(s.fill) == cap(s.fill) {

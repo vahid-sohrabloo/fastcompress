@@ -81,6 +81,9 @@
  *   -pledged-size N calls ZSTD_CCtx_setPledgedSrcSize(N) first instead (N may
  *   differ from the input length: C then fails with srcSize_wrong, cref exits
  *   1 and prints the error name on stderr).
+ *   -stable-in 1 sets ZSTD_c_stableInBuffer: every call gets the same
+ *   ZSTD_inBuffer (src = the whole input, pos kept by C), whose size grows by
+ *   each chunk; the flush and end calls pass it unchanged.
  *   Output: the zstd frame (raw bytes).
  *
  * stream-pipe [common opts] -chunk-size N [-flush-every K] [-pledged-size N]
@@ -295,7 +298,7 @@ typedef struct {
     const char *sizes, *levels, *checksums, *windowLogs, *saltOut;
     long long pledgedSize; /* -1: not given */
     size_t chunkSize, flushEvery;
-    int maxWindowLog, ignoreChecksum, variant, stableOut;
+    int maxWindowLog, ignoreChecksum, variant, stableOut, stableIn;
     size_t outSize;
     unsigned dictID;
     const char* contentFile;
@@ -368,6 +371,7 @@ static void parseOpts(int argc, char** argv, Opts* o, int defaultPledged) {
         else if (!strcmp(a, "-ignore-checksum")) o->ignoreChecksum = atoi(v);
         else if (!strcmp(a, "-out-size"))   o->outSize = (size_t)strtoull(v, NULL, 10);
         else if (!strcmp(a, "-stable-out")) o->stableOut = atoi(v);
+        else if (!strcmp(a, "-stable-in"))  o->stableIn = atoi(v);
         else if (!strcmp(a, "-variant"))    o->variant = atoi(v);
         else if (!strcmp(a, "-dict-id"))    o->dictID = (unsigned)strtoul(v, NULL, 10);
         else if (!strcmp(a, "-content"))    o->contentFile = v;
@@ -470,6 +474,29 @@ static void feed(ZSTD_CCtx* c, ZSTD_EndDirective op, const void* in, size_t n,
     }
 }
 
+/* feedStable is feed() with ZSTD_c_stableInBuffer: ib is the frame's one
+ * input buffer, kept across calls (C updates its pos). */
+static void feedStable(ZSTD_CCtx* c, ZSTD_EndDirective op, ZSTD_inBuffer* ib,
+                       unsigned char** out, size_t* olen, size_t* ocap) {
+    static unsigned char* buf;
+    const size_t bsz = ZSTD_CStreamOutSize();
+    if (!buf && !(buf = malloc(bsz))) die("oom");
+    for (;;) {
+        ZSTD_outBuffer ob = { buf, bsz, 0 };
+        size_t r = ZSTD_compressStream2(c, &ob, ib, op);
+        if (ZSTD_isError(r)) dieZ("ZSTD_compressStream2", r);
+        if (*ocap - *olen < ob.pos) {
+            *ocap = *ocap * 2 + ob.pos;
+            *out = realloc(*out, *ocap);
+            if (!*out) die("oom");
+        }
+        memcpy(*out + *olen, buf, ob.pos);
+        *olen += ob.pos;
+        if (op == ZSTD_e_continue) { if (ib->pos == ib->size) break; }
+        else if (r == 0) break;
+    }
+}
+
 static int cmdCompress(const Opts* o, const unsigned char* src, size_t n) {
     ZSTD_CCtx* c = newCCtx(o);
     unsigned char* out = NULL; size_t olen = 0, ocap = 0;
@@ -531,16 +558,28 @@ static int cmdStream(const Opts* o, const unsigned char* src, size_t n) {
     char* cs = strdup(o->chunks);
     size_t pos = 0, idx = 0;
     char* save = NULL;
+    ZSTD_inBuffer ib = { src, 0, 0 };
+    if (o->stableIn) {
+        size_t r = ZSTD_CCtx_setParameter(c, ZSTD_c_stableInBuffer, 1);
+        if (ZSTD_isError(r)) dieZ("set stableInBuffer", r);
+    }
     for (char* t = strtok_r(cs, ",", &save); t; t = strtok_r(NULL, ",", &save), idx++) {
         size_t sz = (size_t)strtoull(t, NULL, 10);
         if (sz > n - pos) die("chunks exceed input length");
-        feed(c, ZSTD_e_continue, src + pos, sz, &out, &olen, &ocap);
+        if (o->stableIn) {
+            ib.size += sz;
+            feedStable(c, ZSTD_e_continue, &ib, &out, &olen, &ocap);
+        } else
+            feed(c, ZSTD_e_continue, src + pos, sz, &out, &olen, &ocap);
         pos += sz;
-        if (inList(o->flushAfter, idx))
-            feed(c, ZSTD_e_flush, src + pos, 0, &out, &olen, &ocap);
+        if (inList(o->flushAfter, idx)) {
+            if (o->stableIn) feedStable(c, ZSTD_e_flush, &ib, &out, &olen, &ocap);
+            else feed(c, ZSTD_e_flush, src + pos, 0, &out, &olen, &ocap);
+        }
     }
     if (pos != n) die("chunks do not cover input length");
-    feed(c, ZSTD_e_end, src + pos, 0, &out, &olen, &ocap);
+    if (o->stableIn) feedStable(c, ZSTD_e_end, &ib, &out, &olen, &ocap);
+    else feed(c, ZSTD_e_end, src + pos, 0, &out, &olen, &ocap);
     writeAll(out, olen);
     return 0;
 }
