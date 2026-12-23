@@ -19,6 +19,9 @@
 	MOVQ  hShiftS+104(FP), CX; \
 	SHRQ  CX, dst
 
+// PRIMES (primeS << shiftS) lives in BP: the helpers called do not touch it.
+#define PRIMES BP
+
 // Frame locals (hardware SP).
 #define CURR 0(SP)
 #define HL1 8(SP)
@@ -28,9 +31,7 @@
 #define ILIMIT 56(SP)
 #define MLEN 64(SP)
 #define MATCHL1 72(SP)
-#define PRIMES 80(SP)
 #define NEXTSTEP 88(SP)
-#define PRIMEL 96(SP)
 
 // COUNTI(call, done): R11 = fastCount (the common prefix length of
 // R9[0:R13] and R10[0:R13]), with the first 8 bytes compared here: most
@@ -56,21 +57,23 @@ done:
 // Mirrors compressBlockDoubleFastNoDictGeneric's outer loop (C:
 // zstd_double_fast.c:ZSTD_compressBlock_doubleFast_noDict_generic).
 //
-// Registers: SI b, DI hashLong, R15 hashSmall, R8 ip, R9 ip1,
-// R10 b - baseIdx (so an index addresses b directly; reloaded at outer, as
-// the helpers clobber it; no calls in the search loop, so the GC never sees
-// it), step in STEP,
-// R12 hl0, R13 idxl0, R14 offset1, AX curr (copied to CX before the
-// candidates, which use AX as scratch), DX idxs0, R11 read64(ip), BX
-// scratch then read64(ip1); nextStep in NEXTSTEP.
-// offset2, anchor, nSeq and nLits live in their argument/result slots.
+// Positions are window indices (offset in b + baseIdx), so ip is curr.
+// Registers: SI b - baseIdx (so an index addresses b directly; the GC
+// never sees it, as assembly is not preempted and the helpers do not
+// touch SI), DI hashLong, R15 hashSmall, R8 ip, R9 ip1, R10
+// prefixLowestIndex (reloaded at outer, as the helpers clobber it), BP
+// PRIMES, step in STEP,
+// R12 hl0, R13 idxl0, R14 offset1, AX scratch, DX idxs0, R11
+// read64(ip), BX scratch then read64(ip1); nextStep in NEXTSTEP.
+// offset2, anchor, nSeq and nLits live in their argument/result slots
+// (anchor, iend and prefixLowest as indices until cleanup).
 // For a match: R8 ip, DX match position, AX mLength, R12 offBase.
 // LONGCAND compares the 8 bytes at idxl0 (R13) with ip's (R11), going to
 // longmatch if they match (a miss falls through to nolong, which follows
 // it); SHORTCAND the 4 bytes at idxs0 (DX), going to searchlong if they
-// match. CX = curr. Every entry is below curr (else
+// match. Every entry is below curr (else
 // bad), so with idx >= prefixLowestIndex >= baseIdx (the Go caller checks
-// the latter), R10 + idx lies in b[:ip].
+// the latter), SI + idx lies in b[:ip].
 //
 // compressBlockDoubleFastAsm branches on idx >= prefixLowestIndex, which
 // predicts well once the frame has filled the tables.
@@ -81,20 +84,20 @@ done:
 // That is faster while the tables still hold many entries from before the
 // window (a young frame in a reused context), where the branch mispredicts.
 #define LONGCAND \
-	CMPL R13, prefixLowestIndex+72(FP); \
+	CMPL R13, R10; \
 	JB   nolong; \
-	CMPL R13, CX; \
+	CMPL R13, R8; \
 	JAE  bad; \
-	MOVQ (R10)(R13*1), AX; \
+	MOVQ (SI)(R13*1), AX; \
 	CMPQ AX, R11; \
 	JEQ  longmatch
 
 #define SHORTCAND \
-	CMPL DX, prefixLowestIndex+72(FP); \
+	CMPL DX, R10; \
 	JB   noshort; \
-	CMPL DX, CX; \
+	CMPL DX, R8; \
 	JAE  bad; \
-	MOVL (R10)(DX*1), AX; \
+	MOVL (SI)(DX*1), AX; \
 	CMPL AX, R11; \
 	JEQ  searchlong
 
@@ -104,21 +107,21 @@ TEXT ·compressBlockDoubleFastAsm(SB), NOSPLIT, $104-160
 #undef LONGCAND
 #undef SHORTCAND
 #define LONGCAND \
-	CMPL    R13, CX; \
+	CMPL    R13, R8; \
 	JAE     bad; \
-	CMPL    R13, prefixLowestIndex+72(FP); \
-	CMOVLCS CX, R13; \
-	MOVQ    (R10)(R13*1), AX; \
+	CMPL    R13, R10; \
+	CMOVLCS R8, R13; \
+	MOVQ    (SI)(R13*1), AX; \
 	ADCQ    $0, AX; \
 	CMPQ    AX, R11; \
 	JEQ     longmatch
 
 #define SHORTCAND \
-	CMPL    DX, CX; \
+	CMPL    DX, R8; \
 	JAE     bad; \
-	CMPL    DX, prefixLowestIndex+72(FP); \
-	CMOVLCS CX, DX; \
-	MOVL    (R10)(DX*1), AX; \
+	CMPL    DX, R10; \
+	CMOVLCS R8, DX; \
+	MOVL    (SI)(DX*1), AX; \
 	ADCL    $0, AX; \
 	CMPL    AX, R11; \
 	JEQ     searchlong
