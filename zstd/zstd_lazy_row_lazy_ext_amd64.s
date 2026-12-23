@@ -821,38 +821,50 @@ TEXT ·lazyRowExt44(SB), NOSPLIT, $128-128
 
 main:
 	MOVQ L_IP, R8
+
+main1:
+	// R8 = ip (= L_IP)
 	CMPQ R8, ilimit+48(FP)
 	JGE  finish
-	MOVQ $0, L_MLEN
-	MOVQ $1, L_OFFBASE      // repcode1ToOffBase
-	LEAQ 1(R8), AX
-	MOVQ AX, L_START
 
 	// repcode at ip+1
 	INCQ  R8
 	MOVL  rep1+64(FP), DX
 	REPLEN(r0none, r0c1, r0d1, r0c2, r0d2, r0cd, r0done)
 	TESTQ R11, R11
-	JEQ   search0
+	JEQ   search0n
 	MOVQ  R11, L_MLEN
+	MOVQ  $1, L_OFFBASE     // repcode1ToOffBase
+	MOVQ  L_IP, AX
+	INCQ  AX
+	MOVQ  AX, L_START
 	CMPQ  depth+72(FP), $0
 	JEQ   store
+	MOVQ L_IP, DI
+	CALL  ·rowSearchExt44(SB)
+	TESTQ AX, AX
+	JLT   bad
+	CMPQ  AX, L_MLEN
+	JLE   found
+	JMP   better0
 
-search0:
+search0n:
+	// no repcode match (mLen 0): only a found match counts
 	MOVQ L_IP, DI
 	CALL ·rowSearchExt44(SB)
 	TESTQ AX, AX
 	JLT  bad
-	CMPQ AX, L_MLEN
-	JLE  nobetter0
+	CMPQ AX, $4
+	JLT  nomatch
+
+better0:
 	MOVQ AX, L_MLEN
 	MOVQ L_IP, CX
 	MOVQ CX, L_START
 	MOVQ BX, L_OFFBASE
+	JMP  found
 
-nobetter0:
-	CMPQ L_MLEN, $4
-	JGE  found
+nomatch:
 	// no match: skip faster over incompressible data, maybe enter lazy skipping
 	MOVQ L_IP, AX
 	MOVQ AX, CX
@@ -860,11 +872,12 @@ nobetter0:
 	SARQ $8, CX              // kSearchStrength
 	LEAQ 1(AX)(CX*1), AX     // ip += step + 1; lazySkipping = step > kLazySkippingStep
 	MOVQ AX, L_IP
+	MOVQ AX, R8
 	XORL DX, DX
 	CMPQ CX, $8              // kLazySkippingStep
 	SETHI DX
 	MOVL DX, P_SKIP
-	JMP  main
+	JMP  main1
 
 found:
 	CMPQ depth+72(FP), $0
@@ -1819,38 +1832,50 @@ TEXT ·lazyRowExt45(SB), NOSPLIT, $128-128
 
 main:
 	MOVQ L_IP, R8
+
+main1:
+	// R8 = ip (= L_IP)
 	CMPQ R8, ilimit+48(FP)
 	JGE  finish
-	MOVQ $0, L_MLEN
-	MOVQ $1, L_OFFBASE      // repcode1ToOffBase
-	LEAQ 1(R8), AX
-	MOVQ AX, L_START
 
 	// repcode at ip+1
 	INCQ  R8
 	MOVL  rep1+64(FP), DX
 	REPLEN(r0none, r0c1, r0d1, r0c2, r0d2, r0cd, r0done)
 	TESTQ R11, R11
-	JEQ   search0
+	JEQ   search0n
 	MOVQ  R11, L_MLEN
+	MOVQ  $1, L_OFFBASE     // repcode1ToOffBase
+	MOVQ  L_IP, AX
+	INCQ  AX
+	MOVQ  AX, L_START
 	CMPQ  depth+72(FP), $0
 	JEQ   store
+	MOVQ L_IP, DI
+	CALL  ·rowSearchExt45(SB)
+	TESTQ AX, AX
+	JLT   bad
+	CMPQ  AX, L_MLEN
+	JLE   found
+	JMP   better0
 
-search0:
+search0n:
+	// no repcode match (mLen 0): only a found match counts
 	MOVQ L_IP, DI
 	CALL ·rowSearchExt45(SB)
 	TESTQ AX, AX
 	JLT  bad
-	CMPQ AX, L_MLEN
-	JLE  nobetter0
+	CMPQ AX, $4
+	JLT  nomatch
+
+better0:
 	MOVQ AX, L_MLEN
 	MOVQ L_IP, CX
 	MOVQ CX, L_START
 	MOVQ BX, L_OFFBASE
+	JMP  found
 
-nobetter0:
-	CMPQ L_MLEN, $4
-	JGE  found
+nomatch:
 	// no match: skip faster over incompressible data, maybe enter lazy skipping
 	MOVQ L_IP, AX
 	MOVQ AX, CX
@@ -1858,11 +1883,12 @@ nobetter0:
 	SARQ $8, CX              // kSearchStrength
 	LEAQ 1(AX)(CX*1), AX     // ip += step + 1; lazySkipping = step > kLazySkippingStep
 	MOVQ AX, L_IP
+	MOVQ AX, R8
 	XORL DX, DX
 	CMPQ CX, $8              // kLazySkippingStep
 	SETHI DX
 	MOVL DX, P_SKIP
-	JMP  main
+	JMP  main1
 
 found:
 	CMPQ depth+72(FP), $0
@@ -2832,38 +2858,50 @@ TEXT ·lazyRowExt46(SB), NOSPLIT, $128-128
 
 main:
 	MOVQ L_IP, R8
+
+main1:
+	// R8 = ip (= L_IP)
 	CMPQ R8, ilimit+48(FP)
 	JGE  finish
-	MOVQ $0, L_MLEN
-	MOVQ $1, L_OFFBASE      // repcode1ToOffBase
-	LEAQ 1(R8), AX
-	MOVQ AX, L_START
 
 	// repcode at ip+1
 	INCQ  R8
 	MOVL  rep1+64(FP), DX
 	REPLEN(r0none, r0c1, r0d1, r0c2, r0d2, r0cd, r0done)
 	TESTQ R11, R11
-	JEQ   search0
+	JEQ   search0n
 	MOVQ  R11, L_MLEN
+	MOVQ  $1, L_OFFBASE     // repcode1ToOffBase
+	MOVQ  L_IP, AX
+	INCQ  AX
+	MOVQ  AX, L_START
 	CMPQ  depth+72(FP), $0
 	JEQ   store
+	MOVQ L_IP, DI
+	CALL  ·rowSearchExt46(SB)
+	TESTQ AX, AX
+	JLT   bad
+	CMPQ  AX, L_MLEN
+	JLE   found
+	JMP   better0
 
-search0:
+search0n:
+	// no repcode match (mLen 0): only a found match counts
 	MOVQ L_IP, DI
 	CALL ·rowSearchExt46(SB)
 	TESTQ AX, AX
 	JLT  bad
-	CMPQ AX, L_MLEN
-	JLE  nobetter0
+	CMPQ AX, $4
+	JLT  nomatch
+
+better0:
 	MOVQ AX, L_MLEN
 	MOVQ L_IP, CX
 	MOVQ CX, L_START
 	MOVQ BX, L_OFFBASE
+	JMP  found
 
-nobetter0:
-	CMPQ L_MLEN, $4
-	JGE  found
+nomatch:
 	// no match: skip faster over incompressible data, maybe enter lazy skipping
 	MOVQ L_IP, AX
 	MOVQ AX, CX
@@ -2871,11 +2909,12 @@ nobetter0:
 	SARQ $8, CX              // kSearchStrength
 	LEAQ 1(AX)(CX*1), AX     // ip += step + 1; lazySkipping = step > kLazySkippingStep
 	MOVQ AX, L_IP
+	MOVQ AX, R8
 	XORL DX, DX
 	CMPQ CX, $8              // kLazySkippingStep
 	SETHI DX
 	MOVL DX, P_SKIP
-	JMP  main
+	JMP  main1
 
 found:
 	CMPQ depth+72(FP), $0
@@ -3825,38 +3864,50 @@ TEXT ·lazyRowExt54(SB), NOSPLIT, $128-128
 
 main:
 	MOVQ L_IP, R8
+
+main1:
+	// R8 = ip (= L_IP)
 	CMPQ R8, ilimit+48(FP)
 	JGE  finish
-	MOVQ $0, L_MLEN
-	MOVQ $1, L_OFFBASE      // repcode1ToOffBase
-	LEAQ 1(R8), AX
-	MOVQ AX, L_START
 
 	// repcode at ip+1
 	INCQ  R8
 	MOVL  rep1+64(FP), DX
 	REPLEN(r0none, r0c1, r0d1, r0c2, r0d2, r0cd, r0done)
 	TESTQ R11, R11
-	JEQ   search0
+	JEQ   search0n
 	MOVQ  R11, L_MLEN
+	MOVQ  $1, L_OFFBASE     // repcode1ToOffBase
+	MOVQ  L_IP, AX
+	INCQ  AX
+	MOVQ  AX, L_START
 	CMPQ  depth+72(FP), $0
 	JEQ   store
+	MOVQ L_IP, DI
+	CALL  ·rowSearchExt54(SB)
+	TESTQ AX, AX
+	JLT   bad
+	CMPQ  AX, L_MLEN
+	JLE   found
+	JMP   better0
 
-search0:
+search0n:
+	// no repcode match (mLen 0): only a found match counts
 	MOVQ L_IP, DI
 	CALL ·rowSearchExt54(SB)
 	TESTQ AX, AX
 	JLT  bad
-	CMPQ AX, L_MLEN
-	JLE  nobetter0
+	CMPQ AX, $4
+	JLT  nomatch
+
+better0:
 	MOVQ AX, L_MLEN
 	MOVQ L_IP, CX
 	MOVQ CX, L_START
 	MOVQ BX, L_OFFBASE
+	JMP  found
 
-nobetter0:
-	CMPQ L_MLEN, $4
-	JGE  found
+nomatch:
 	// no match: skip faster over incompressible data, maybe enter lazy skipping
 	MOVQ L_IP, AX
 	MOVQ AX, CX
@@ -3864,11 +3915,12 @@ nobetter0:
 	SARQ $8, CX              // kSearchStrength
 	LEAQ 1(AX)(CX*1), AX     // ip += step + 1; lazySkipping = step > kLazySkippingStep
 	MOVQ AX, L_IP
+	MOVQ AX, R8
 	XORL DX, DX
 	CMPQ CX, $8              // kLazySkippingStep
 	SETHI DX
 	MOVL DX, P_SKIP
-	JMP  main
+	JMP  main1
 
 found:
 	CMPQ depth+72(FP), $0
@@ -4823,38 +4875,50 @@ TEXT ·lazyRowExt55(SB), NOSPLIT, $128-128
 
 main:
 	MOVQ L_IP, R8
+
+main1:
+	// R8 = ip (= L_IP)
 	CMPQ R8, ilimit+48(FP)
 	JGE  finish
-	MOVQ $0, L_MLEN
-	MOVQ $1, L_OFFBASE      // repcode1ToOffBase
-	LEAQ 1(R8), AX
-	MOVQ AX, L_START
 
 	// repcode at ip+1
 	INCQ  R8
 	MOVL  rep1+64(FP), DX
 	REPLEN(r0none, r0c1, r0d1, r0c2, r0d2, r0cd, r0done)
 	TESTQ R11, R11
-	JEQ   search0
+	JEQ   search0n
 	MOVQ  R11, L_MLEN
+	MOVQ  $1, L_OFFBASE     // repcode1ToOffBase
+	MOVQ  L_IP, AX
+	INCQ  AX
+	MOVQ  AX, L_START
 	CMPQ  depth+72(FP), $0
 	JEQ   store
+	MOVQ L_IP, DI
+	CALL  ·rowSearchExt55(SB)
+	TESTQ AX, AX
+	JLT   bad
+	CMPQ  AX, L_MLEN
+	JLE   found
+	JMP   better0
 
-search0:
+search0n:
+	// no repcode match (mLen 0): only a found match counts
 	MOVQ L_IP, DI
 	CALL ·rowSearchExt55(SB)
 	TESTQ AX, AX
 	JLT  bad
-	CMPQ AX, L_MLEN
-	JLE  nobetter0
+	CMPQ AX, $4
+	JLT  nomatch
+
+better0:
 	MOVQ AX, L_MLEN
 	MOVQ L_IP, CX
 	MOVQ CX, L_START
 	MOVQ BX, L_OFFBASE
+	JMP  found
 
-nobetter0:
-	CMPQ L_MLEN, $4
-	JGE  found
+nomatch:
 	// no match: skip faster over incompressible data, maybe enter lazy skipping
 	MOVQ L_IP, AX
 	MOVQ AX, CX
@@ -4862,11 +4926,12 @@ nobetter0:
 	SARQ $8, CX              // kSearchStrength
 	LEAQ 1(AX)(CX*1), AX     // ip += step + 1; lazySkipping = step > kLazySkippingStep
 	MOVQ AX, L_IP
+	MOVQ AX, R8
 	XORL DX, DX
 	CMPQ CX, $8              // kLazySkippingStep
 	SETHI DX
 	MOVL DX, P_SKIP
-	JMP  main
+	JMP  main1
 
 found:
 	CMPQ depth+72(FP), $0
@@ -5836,38 +5901,50 @@ TEXT ·lazyRowExt56(SB), NOSPLIT, $128-128
 
 main:
 	MOVQ L_IP, R8
+
+main1:
+	// R8 = ip (= L_IP)
 	CMPQ R8, ilimit+48(FP)
 	JGE  finish
-	MOVQ $0, L_MLEN
-	MOVQ $1, L_OFFBASE      // repcode1ToOffBase
-	LEAQ 1(R8), AX
-	MOVQ AX, L_START
 
 	// repcode at ip+1
 	INCQ  R8
 	MOVL  rep1+64(FP), DX
 	REPLEN(r0none, r0c1, r0d1, r0c2, r0d2, r0cd, r0done)
 	TESTQ R11, R11
-	JEQ   search0
+	JEQ   search0n
 	MOVQ  R11, L_MLEN
+	MOVQ  $1, L_OFFBASE     // repcode1ToOffBase
+	MOVQ  L_IP, AX
+	INCQ  AX
+	MOVQ  AX, L_START
 	CMPQ  depth+72(FP), $0
 	JEQ   store
+	MOVQ L_IP, DI
+	CALL  ·rowSearchExt56(SB)
+	TESTQ AX, AX
+	JLT   bad
+	CMPQ  AX, L_MLEN
+	JLE   found
+	JMP   better0
 
-search0:
+search0n:
+	// no repcode match (mLen 0): only a found match counts
 	MOVQ L_IP, DI
 	CALL ·rowSearchExt56(SB)
 	TESTQ AX, AX
 	JLT  bad
-	CMPQ AX, L_MLEN
-	JLE  nobetter0
+	CMPQ AX, $4
+	JLT  nomatch
+
+better0:
 	MOVQ AX, L_MLEN
 	MOVQ L_IP, CX
 	MOVQ CX, L_START
 	MOVQ BX, L_OFFBASE
+	JMP  found
 
-nobetter0:
-	CMPQ L_MLEN, $4
-	JGE  found
+nomatch:
 	// no match: skip faster over incompressible data, maybe enter lazy skipping
 	MOVQ L_IP, AX
 	MOVQ AX, CX
@@ -5875,11 +5952,12 @@ nobetter0:
 	SARQ $8, CX              // kSearchStrength
 	LEAQ 1(AX)(CX*1), AX     // ip += step + 1; lazySkipping = step > kLazySkippingStep
 	MOVQ AX, L_IP
+	MOVQ AX, R8
 	XORL DX, DX
 	CMPQ CX, $8              // kLazySkippingStep
 	SETHI DX
 	MOVL DX, P_SKIP
-	JMP  main
+	JMP  main1
 
 found:
 	CMPQ depth+72(FP), $0
@@ -6829,38 +6907,50 @@ TEXT ·lazyRowExt64(SB), NOSPLIT, $128-128
 
 main:
 	MOVQ L_IP, R8
+
+main1:
+	// R8 = ip (= L_IP)
 	CMPQ R8, ilimit+48(FP)
 	JGE  finish
-	MOVQ $0, L_MLEN
-	MOVQ $1, L_OFFBASE      // repcode1ToOffBase
-	LEAQ 1(R8), AX
-	MOVQ AX, L_START
 
 	// repcode at ip+1
 	INCQ  R8
 	MOVL  rep1+64(FP), DX
 	REPLEN(r0none, r0c1, r0d1, r0c2, r0d2, r0cd, r0done)
 	TESTQ R11, R11
-	JEQ   search0
+	JEQ   search0n
 	MOVQ  R11, L_MLEN
+	MOVQ  $1, L_OFFBASE     // repcode1ToOffBase
+	MOVQ  L_IP, AX
+	INCQ  AX
+	MOVQ  AX, L_START
 	CMPQ  depth+72(FP), $0
 	JEQ   store
+	MOVQ L_IP, DI
+	CALL  ·rowSearchExt64(SB)
+	TESTQ AX, AX
+	JLT   bad
+	CMPQ  AX, L_MLEN
+	JLE   found
+	JMP   better0
 
-search0:
+search0n:
+	// no repcode match (mLen 0): only a found match counts
 	MOVQ L_IP, DI
 	CALL ·rowSearchExt64(SB)
 	TESTQ AX, AX
 	JLT  bad
-	CMPQ AX, L_MLEN
-	JLE  nobetter0
+	CMPQ AX, $4
+	JLT  nomatch
+
+better0:
 	MOVQ AX, L_MLEN
 	MOVQ L_IP, CX
 	MOVQ CX, L_START
 	MOVQ BX, L_OFFBASE
+	JMP  found
 
-nobetter0:
-	CMPQ L_MLEN, $4
-	JGE  found
+nomatch:
 	// no match: skip faster over incompressible data, maybe enter lazy skipping
 	MOVQ L_IP, AX
 	MOVQ AX, CX
@@ -6868,11 +6958,12 @@ nobetter0:
 	SARQ $8, CX              // kSearchStrength
 	LEAQ 1(AX)(CX*1), AX     // ip += step + 1; lazySkipping = step > kLazySkippingStep
 	MOVQ AX, L_IP
+	MOVQ AX, R8
 	XORL DX, DX
 	CMPQ CX, $8              // kLazySkippingStep
 	SETHI DX
 	MOVL DX, P_SKIP
-	JMP  main
+	JMP  main1
 
 found:
 	CMPQ depth+72(FP), $0
@@ -7827,38 +7918,50 @@ TEXT ·lazyRowExt65(SB), NOSPLIT, $128-128
 
 main:
 	MOVQ L_IP, R8
+
+main1:
+	// R8 = ip (= L_IP)
 	CMPQ R8, ilimit+48(FP)
 	JGE  finish
-	MOVQ $0, L_MLEN
-	MOVQ $1, L_OFFBASE      // repcode1ToOffBase
-	LEAQ 1(R8), AX
-	MOVQ AX, L_START
 
 	// repcode at ip+1
 	INCQ  R8
 	MOVL  rep1+64(FP), DX
 	REPLEN(r0none, r0c1, r0d1, r0c2, r0d2, r0cd, r0done)
 	TESTQ R11, R11
-	JEQ   search0
+	JEQ   search0n
 	MOVQ  R11, L_MLEN
+	MOVQ  $1, L_OFFBASE     // repcode1ToOffBase
+	MOVQ  L_IP, AX
+	INCQ  AX
+	MOVQ  AX, L_START
 	CMPQ  depth+72(FP), $0
 	JEQ   store
+	MOVQ L_IP, DI
+	CALL  ·rowSearchExt65(SB)
+	TESTQ AX, AX
+	JLT   bad
+	CMPQ  AX, L_MLEN
+	JLE   found
+	JMP   better0
 
-search0:
+search0n:
+	// no repcode match (mLen 0): only a found match counts
 	MOVQ L_IP, DI
 	CALL ·rowSearchExt65(SB)
 	TESTQ AX, AX
 	JLT  bad
-	CMPQ AX, L_MLEN
-	JLE  nobetter0
+	CMPQ AX, $4
+	JLT  nomatch
+
+better0:
 	MOVQ AX, L_MLEN
 	MOVQ L_IP, CX
 	MOVQ CX, L_START
 	MOVQ BX, L_OFFBASE
+	JMP  found
 
-nobetter0:
-	CMPQ L_MLEN, $4
-	JGE  found
+nomatch:
 	// no match: skip faster over incompressible data, maybe enter lazy skipping
 	MOVQ L_IP, AX
 	MOVQ AX, CX
@@ -7866,11 +7969,12 @@ nobetter0:
 	SARQ $8, CX              // kSearchStrength
 	LEAQ 1(AX)(CX*1), AX     // ip += step + 1; lazySkipping = step > kLazySkippingStep
 	MOVQ AX, L_IP
+	MOVQ AX, R8
 	XORL DX, DX
 	CMPQ CX, $8              // kLazySkippingStep
 	SETHI DX
 	MOVL DX, P_SKIP
-	JMP  main
+	JMP  main1
 
 found:
 	CMPQ depth+72(FP), $0
@@ -8840,38 +8944,50 @@ TEXT ·lazyRowExt66(SB), NOSPLIT, $128-128
 
 main:
 	MOVQ L_IP, R8
+
+main1:
+	// R8 = ip (= L_IP)
 	CMPQ R8, ilimit+48(FP)
 	JGE  finish
-	MOVQ $0, L_MLEN
-	MOVQ $1, L_OFFBASE      // repcode1ToOffBase
-	LEAQ 1(R8), AX
-	MOVQ AX, L_START
 
 	// repcode at ip+1
 	INCQ  R8
 	MOVL  rep1+64(FP), DX
 	REPLEN(r0none, r0c1, r0d1, r0c2, r0d2, r0cd, r0done)
 	TESTQ R11, R11
-	JEQ   search0
+	JEQ   search0n
 	MOVQ  R11, L_MLEN
+	MOVQ  $1, L_OFFBASE     // repcode1ToOffBase
+	MOVQ  L_IP, AX
+	INCQ  AX
+	MOVQ  AX, L_START
 	CMPQ  depth+72(FP), $0
 	JEQ   store
+	MOVQ L_IP, DI
+	CALL  ·rowSearchExt66(SB)
+	TESTQ AX, AX
+	JLT   bad
+	CMPQ  AX, L_MLEN
+	JLE   found
+	JMP   better0
 
-search0:
+search0n:
+	// no repcode match (mLen 0): only a found match counts
 	MOVQ L_IP, DI
 	CALL ·rowSearchExt66(SB)
 	TESTQ AX, AX
 	JLT  bad
-	CMPQ AX, L_MLEN
-	JLE  nobetter0
+	CMPQ AX, $4
+	JLT  nomatch
+
+better0:
 	MOVQ AX, L_MLEN
 	MOVQ L_IP, CX
 	MOVQ CX, L_START
 	MOVQ BX, L_OFFBASE
+	JMP  found
 
-nobetter0:
-	CMPQ L_MLEN, $4
-	JGE  found
+nomatch:
 	// no match: skip faster over incompressible data, maybe enter lazy skipping
 	MOVQ L_IP, AX
 	MOVQ AX, CX
@@ -8879,11 +8995,12 @@ nobetter0:
 	SARQ $8, CX              // kSearchStrength
 	LEAQ 1(AX)(CX*1), AX     // ip += step + 1; lazySkipping = step > kLazySkippingStep
 	MOVQ AX, L_IP
+	MOVQ AX, R8
 	XORL DX, DX
 	CMPQ CX, $8              // kLazySkippingStep
 	SETHI DX
 	MOVL DX, P_SKIP
-	JMP  main
+	JMP  main1
 
 found:
 	CMPQ depth+72(FP), $0
