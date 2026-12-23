@@ -1080,3 +1080,506 @@ ldone:
 	MOVL nicelen-84(SP), CX
 	MOVL CX, 64(AX)
 	RET
+
+// The chains as rows of links (hcRowMatchfinder, hc_rows.go): the hash
+// tables at the offsets of hcMatchfinder, rowTab (8 bytes per position) at
+// ROW_OFF; the struct size is RSLIDE_N * 64 bytes.
+#define ROW_OFF 196608
+#define RSLIDE_N 7168
+
+// HCRSLIDE(lbl, n): the window slide of hcRowMatchfinder at DI (PADDSW of
+// 0x8000 over the whole struct: each 16-bit link on its own, as the Go
+// slideWindow); n is the loop counter register; clobbers DX, X0-X4.
+#define HCRSLIDE(lbl, n) \
+	MOVL   $0x80008000, DX; \
+	MOVQ   DX, X4; \
+	PSHUFD $0, X4, X4; \
+	MOVQ   DI, DX; \
+	MOVL   $RSLIDE_N, n; \
+lbl: \
+	MOVOU  (DX), X0; \
+	MOVOU  16(DX), X1; \
+	MOVOU  32(DX), X2; \
+	MOVOU  48(DX), X3; \
+	PADDSW X4, X0; \
+	PADDSW X4, X1; \
+	PADDSW X4, X2; \
+	PADDSW X4, X3; \
+	MOVOU  X0, (DX); \
+	MOVOU  X1, 16(DX); \
+	MOVOU  X2, 32(DX); \
+	MOVOU  X3, 48(DX); \
+	ADDQ   $64, DX; \
+	DECL   n; \
+	JNZ    lbl
+
+// HCRLINK(pos, head, idx, t): rowTab[pos] = rowTab[head & 0x7FFF] << 16 |
+// uint16(head) (hcRowMatchfinder.link; pos <= 0x7FFF); leaves head &
+// 0x7FFF in idx, clobbers t (the 16-bit MOVW fills the low link, which the
+// shift cleared).
+#define HCRLINK(pos, head, idx, t) \
+	MOVL    head, idx; \
+	ANDL    $0x7FFF, idx; \
+	MOVQ    ROW_OFF(DI)(idx*8), t; \
+	SHLQ    $16, t; \
+	MOVW    head, t; \
+	MOVQ    t, ROW_OFF(DI)(pos*8)
+
+// HCRNEXT(a): the next node of a chain walk into AX (zero-extended; the
+// walk compares its low 16 bits). CX points to it in the current row; past
+// the last link of the row, CX moves to the row of that node (rows are
+// 8-byte aligned, so CX is then a multiple of 8). a is a unique label.
+#define HCRNEXT(a) \
+	MOVWLZX (CX), AX; \
+	ADDQ    $2, CX; \
+	TESTL   $7, CX; \
+	JNZ     a; \
+	MOVL    AX, CX; \
+	ANDL    $0x7FFF, CX; \
+	LEAQ    ROW_OFF(DI)(CX*8), CX; \
+a:
+
+// HCRSEARCH(ML, NL, RP, labels...): HCSEARCH on hcRowMatchfinder. The
+// insertion writes the row of the new node (HCRLINK), and the next hashes
+// are computed in DX; from there the walks keep in CX a pointer to the next
+// link (HCRNEXT; first the head's row), so each node costs a load that
+// depends on the previous node only at the end of a row. lz_extend uses CX:
+// the pointer is saved at RP (an 8-byte frame slot) at cd and restored
+// where the walk goes on. Same registers and accesses as HCSEARCH, with
+// rowTab for nextTab: rowTab[(cur_pos & 0x7FFF)] written, the rows of
+// nodes (masked) read; the slide covers the 458752-byte struct.
+#define HCRSEARCH(ML, NL, RP, ns, sl, c4, l4, a4, hv, nb, l5, n5, a5, cd, e8, e1, d24, d16, d8, dd, ed, an, rl, ot) \
+	MOVQ BX, CX; \
+	SUBQ R13, CX; \
+	CMPL CX, $0x8000; \
+	JNE  ns; \
+	HCRSLIDE(sl, CX); \
+	ADDQ   $0x8000, R13; \
+	XORL   CX, CX; \
+ns: \
+	MOVQ    BX, R8; \
+	LEAL    -0x8000(CX), R15; \
+	MOVWQSX R15, R15; \
+	CMPL ML, $5; \
+	JB   ot; \
+	MOVWQSX (DI)(R11*2), R14; \
+	MOVWQSX HASH4_OFF(DI)(BP*2), AX; \
+	MOVW    CX, (DI)(R11*2); \
+	MOVW    CX, HASH4_OFF(DI)(BP*2); \
+	ANDL    $0x7FFF, CX; \
+	HCRLINK(CX, AX, SI, DX); \
+	LEAQ    ROW_OFF(DI)(SI*8), CX; \
+	MOVL    1(BX), DX; \
+	MOVL    DX, R11; \
+	ANDL    $0xFFFFFF, R11; \
+	IMUL3L  $0x1E35A7BD, R11, R11; \
+	IMUL3L  $0x1E35A7BD, DX, BP; \
+	SHRL    $(32-HC3ORD), R11; \
+	SHRL    $(32-HC4ORD), BP; \
+	PREFETCHT0 (DI)(R11*2); \
+	PREFETCHT0 HASH4_OFF(DI)(BP*2); \
+	CMPL R10, $4; \
+	JAE  hv; \
+	CMPQ R14, R15; \
+	JLE  ot; \
+	MOVL (BX), SI; \
+	CMPL R10, $3; \
+	JAE  c4; \
+	MOVL (R13)(R14*1), DX; \
+	XORL SI, DX; \
+	ANDL $0xFFFFFF, DX; \
+	JNZ  c4; \
+	MOVL $3, R10; \
+	LEAQ (R13)(R14*1), R8; \
+c4: \
+	CMPQ AX, R15; \
+	JLE  ot; \
+	PCALIGN $32; \
+l4: \
+	MOVWQSX AX, DX; \
+	ADDQ    R13, DX; \
+	CMPL    (DX), SI; \
+	JEQ     cd; \
+	HCRNEXT(a4); \
+	CMPW    AX, R15; \
+	JLE     ot; \
+	DECL    R12; \
+	JNZ     l4; \
+	JMP     ot; \
+hv: \
+	CMPQ AX, R15; \
+	JLE  ot; \
+	CMPL R10, NL; \
+	JAE  ot; \
+	MOVL (BX), SI; \
+nb: \
+	MOVL -3(BX)(R10*1), R14; \
+	PCALIGN $32; \
+l5: \
+	MOVWQSX AX, DX; \
+	ADDQ    R13, DX; \
+	CMPL -3(DX)(R10*1), R14; \
+	JNE  n5; \
+	CMPL (DX), SI; \
+	JEQ  cd; \
+n5: \
+	HCRNEXT(a5); \
+	CMPW    AX, R15; \
+	JLE     ot; \
+	DECL    R12; \
+	JNZ     l5; \
+	JMP     ot; \
+rl: \
+	MOVL -3(BX)(R10*1), R14; \
+	MOVQ RP, CX; \
+	JMP  n5; \
+cd: \
+	MOVQ CX, RP; \
+	MOVL $4, CX; \
+	MOVL ML, R14; \
+	SUBL CX, R14; \
+	CMPL R14, $32; \
+	JB   e8; \
+	MOVQ (DX)(CX*1), R14; \
+	XORQ (BX)(CX*1), R14; \
+	JNZ  dd; \
+	MOVQ 8(DX)(CX*1), R14; \
+	XORQ 8(BX)(CX*1), R14; \
+	JNZ  d8; \
+	MOVQ 16(DX)(CX*1), R14; \
+	XORQ 16(BX)(CX*1), R14; \
+	JNZ  d16; \
+	MOVQ 24(DX)(CX*1), R14; \
+	XORQ 24(BX)(CX*1), R14; \
+	JNZ  d24; \
+	ADDL $32, CX; \
+e8: \
+	LEAL 8(CX), R14; \
+	CMPL R14, ML; \
+	JA   e1; \
+	MOVQ (DX)(CX*1), R14; \
+	XORQ (BX)(CX*1), R14; \
+	JNZ  dd; \
+	ADDL $8, CX; \
+	JMP  e8; \
+e1: \
+	CMPL    CX, ML; \
+	JAE     ed; \
+	MOVBLZX (DX)(CX*1), R14; \
+	CMPB    R14, (BX)(CX*1); \
+	JNE     ed; \
+	INCL    CX; \
+	JMP     e1; \
+d24: \
+	ADDL $8, CX; \
+d16: \
+	ADDL $8, CX; \
+d8: \
+	ADDL $8, CX; \
+dd: \
+	TZCNTQ R14, R14; \
+	SHRL   $3, R14; \
+	ADDL   R14, CX; \
+ed: \
+	CMPL CX, R10; \
+	JBE  rl; \
+	MOVL CX, R10; \
+	MOVQ DX, R8; \
+	CMPL R10, NL; \
+	JAE  ot; \
+	MOVQ RP, CX; \
+	HCRNEXT(an); \
+	CMPW    AX, R15; \
+	JLE     ot; \
+	DECL    R12; \
+	JNZ     nb; \
+ot:
+
+// func hcRowLongestMatchAsmForTest(mf *hcRowMatchfinder, in []byte, inBase *int, inNext int,
+//	bestLen, maxLen, niceLen, maxSearchDepth uint32, nextHashes *[2]uint32) (length, offset uint32)
+//
+// hcLongestMatchAsmForTest with HCRSEARCH (the row pointer saved in the
+// frame).
+TEXT ·hcRowLongestMatchAsmForTest(SB), NOSPLIT, $16-80
+	MOVQ mf+0(FP), DI
+	MOVQ in_base+8(FP), R9
+	MOVQ inBase+32(FP), AX
+	MOVQ inNext+40(FP), BX
+	ADDQ R9, BX
+	MOVQ (AX), R13
+	ADDQ R9, R13
+	MOVL bestLen+48(FP), R10
+	MOVL maxSearchDepth+60(FP), R12
+	MOVQ nextHashes+64(FP), SI
+	MOVL 0(SI), R11
+	ANDL $0x7FFF, R11
+	MOVL 4(SI), BP
+	ANDL $0xFFFF, BP
+	HCRSEARCH(maxLen+52(FP), niceLen+56(FP), rowp-16(SP), rns, rsl, rc4, rl4, ra4, rhv, rnb, rl5, rn5, ra5, rcd, re8, re1, rd24, rd16, rd8, rdd, red, ran, rrl, rout)
+	MOVQ nextHashes+64(FP), SI
+	MOVL R11, 0(SI)
+	MOVL BP, 4(SI)
+	MOVQ in_base+8(FP), R9
+	SUBQ R9, R13
+	MOVQ inBase+32(FP), AX
+	MOVQ R13, (AX)
+	SUBQ R8, BX
+	MOVL R10, length+72(FP)
+	MOVL BX, offset+76(FP)
+	RET
+
+// LRSEARCH: LSEARCH with HCRSEARCH (the row pointer at rowp-120(SP)).
+#define LRSEARCH(ns, sl, c4, l4, a4, hv, nb, l5, n5, a5, cd, e8, e1, d24, d16, d8, dd, ed, an, rl, ot) \
+	HCRSEARCH(maxlen-80(SP), nicelen-84(SP), rowp-120(SP), ns, sl, c4, l4, a4, hv, nb, l5, n5, a5, cd, e8, e1, d24, d16, d8, dd, ed, an, rl, ot)
+
+// LRSKIP(lp, rs, p1, sl, ns, dn): LSKIP on hcRowMatchfinder (HCRLINK for
+// the next_tab store). In the two-position steps the second position's
+// head is loaded after the first position is inserted (it is that position
+// when both have the same hash4), as the Go loop does. Clobbers what LSKIP
+// does.
+#define LRSKIP(lp, rs, p1, sl, ns, dn) \
+	MOVL    R12, cnt-108(SP); \
+	MOVQ    R9, seqp-8(SP); \
+	LEAQ    5(BX)(R12*1), CX; \
+	CMPQ    CX, inend-32(SP); \
+	JHI     dn; \
+	MOVQ    BX, CX; \
+	SUBQ    R13, CX; \
+	ADDL    CX, R12; \
+	MOVL    $0x8000, R15; \
+	CMPL    R12, R15; \
+	CMOVLLT R12, R15; \
+	SUBL    $2, R15; \
+	CMPL    CX, R15; \
+	JGT     rs; \
+lp: \
+	MOVL    1(R13)(CX*1), R14; \
+	MOVL    2(R13)(CX*1), SI; \
+	IMUL3L  $0x1E35A7BD, R14, R9; \
+	ANDL    $0xFFFFFF, R14; \
+	IMUL3L  $0x1E35A7BD, R14, R8; \
+	SHRL    $(32-HC4ORD), R9; \
+	SHRL    $(32-HC3ORD), R8; \
+	MOVWQSX HASH4_OFF(DI)(BP*2), AX; \
+	MOVW    CX, (DI)(R11*2); \
+	MOVW    CX, HASH4_OFF(DI)(BP*2); \
+	HCRLINK(CX, AX, DX, R14); \
+	LEAL    1(CX), R14; \
+	MOVWQSX HASH4_OFF(DI)(R9*2), AX; \
+	MOVW    R14, (DI)(R8*2); \
+	MOVW    R14, HASH4_OFF(DI)(R9*2); \
+	HCRLINK(R14, AX, DX, R8); \
+	IMUL3L  $0x1E35A7BD, SI, BP; \
+	ANDL    $0xFFFFFF, SI; \
+	IMUL3L  $0x1E35A7BD, SI, R11; \
+	SHRL    $(32-HC4ORD), BP; \
+	SHRL    $(32-HC3ORD), R11; \
+	ADDL    $2, CX; \
+	CMPL    CX, R15; \
+	JLE     lp; \
+rs: \
+	SUBL    CX, R12; \
+	JEQ     dn; \
+	LEAQ    1(R13)(CX*1), SI; \
+p1: \
+	CMPL   CX, $0x8000; \
+	JNE    ns; \
+	HCRSLIDE(sl, R9); \
+	ADDQ   $0x8000, R13; \
+	XORL   CX, CX; \
+ns: \
+	MOVW    CX, (DI)(R11*2); \
+	MOVWQSX HASH4_OFF(DI)(BP*2), AX; \
+	MOVW    CX, HASH4_OFF(DI)(BP*2); \
+	HCRLINK(CX, AX, DX, R14); \
+	MOVL    (SI), R14; \
+	INCQ    SI; \
+	IMUL3L  $0x1E35A7BD, R14, BP; \
+	ANDL    $0xFFFFFF, R14; \
+	IMUL3L  $0x1E35A7BD, R14, R11; \
+	SHRL    $(32-HC4ORD), BP; \
+	SHRL    $(32-HC3ORD), R11; \
+	INCL    CX; \
+	DECL    R12; \
+	JNZ     p1; \
+dn: \
+	MOVQ   seqp-8(SP), R9; \
+	MOVL   cnt-108(SP), CX; \
+	ADDQ   CX, BX
+
+// func lazyRowLoopAsm(pg *greedyState, mf *hcRowMatchfinder, freqs *deflateFreqs,
+//	stats *blockSplitStats, in []byte, st *lazyLoopState)
+//
+// lazyLoopAsm on hcRowMatchfinder (DI is mf; pg gives only the sequences):
+// LRSEARCH and LRSKIP for LSEARCH and LSKIP, the row pointer of the
+// searches at rowp-120(SP). Same preconditions and accesses as lazyLoopAsm,
+// with the matchfinder accesses of HCRSEARCH.
+TEXT ·lazyRowLoopAsm(SB), NOSPLIT, $120-64
+	MOVQ mf+8(FP), DI
+	MOVQ freqs+16(FP), AX
+	MOVQ AX, freqs-16(SP)
+	MOVQ stats+24(FP), AX
+	MOVQ AX, stats-24(SP)
+	MOVQ in_base+32(FP), R9
+	MOVQ in_len+40(FP), CX
+	LEAQ (R9)(CX*1), DX
+	MOVQ DX, inend-32(SP)
+	MOVQ st+56(FP), AX
+	MOVQ 0(AX), BX
+	ADDQ R9, BX
+	MOVQ 8(AX), R13
+	ADDQ R9, R13
+	MOVQ 16(AX), CX
+	ADDQ R9, CX
+	MOVQ CX, blockbegin-56(SP)
+	MOVQ 24(AX), CX
+	ADDQ R9, CX
+	MOVQ CX, blockend-40(SP)
+	MOVQ 32(AX), CX
+	ADDQ R9, CX
+	MOVQ CX, recalc-64(SP)
+	MOVQ pg+0(FP), DX
+	LEAQ GSEQ_END(DX), CX
+	MOVQ CX, seqend-48(SP)
+	MOVL 48(AX), R11
+	ANDL $0x7FFF, R11
+	MOVL 52(AX), BP
+	ANDL $0xFFFF, BP
+	MOVL 56(AX), CX
+	MOVL CX, minlen-76(SP)
+	MOVL 60(AX), CX
+	MOVL CX, maxlen-80(SP)
+	MOVL 64(AX), CX
+	MOVL CX, nicelen-84(SP)
+	MOVL 68(AX), CX
+	MOVL CX, depth-88(SP)
+	MOVL 72(AX), CX
+	MOVL CX, lazy2-92(SP)
+	MOVQ 40(AX), R9
+	LEAQ GSEQ_OFF(DX)(R9*8), R9
+
+rstep:
+	CMPQ BX, recalc-64(SP)
+	JAE  rdone
+	LADJUST(radj1)
+	MOVL minlen-76(SP), R10
+	DECL R10
+	MOVL depth-88(SP), R12
+	LRSEARCH(t1ns, t1sl, t1c4, t1l4, t1a4, t1hv, t1nb, t1l5, t1n5, t1a5, t1cd, t1e8, t1e1, t1d24, t1d16, t1d8, t1dd, t1ed, t1an, t1rl, t1ot)
+	CMPL R10, minlen-76(SP)
+	JB   rlit
+	MOVQ BX, AX
+	SUBQ R8, AX
+	CMPL R10, $3
+	JNE  rhave
+	CMPQ AX, $8192
+	JA   rlit
+
+rhave:
+	MOVL R10, curlen-96(SP)
+	MOVQ AX, curoff-104(SP)
+	INCQ BX
+
+rhloop:
+	MOVL curlen-96(SP), R10
+	CMPL R10, nicelen-84(SP)
+	JAE  rnice
+	LADJUST(radj2)
+	MOVL curlen-96(SP), R10
+	DECL R10
+	MOVL depth-88(SP), R12
+	SHRL $1, R12
+	LRSEARCH(t2ns, t2sl, t2c4, t2l4, t2a4, t2hv, t2nb, t2l5, t2n5, t2a5, t2cd, t2e8, t2e1, t2d24, t2d16, t2d8, t2dd, t2ed, t2an, t2rl, t2ot)
+	MOVQ BX, AX
+	SUBQ R8, AX
+	INCQ BX
+	LBETTER(2, rnot1)
+	MOVL R10, curlen-96(SP)
+	MOVQ AX, curoff-104(SP)
+	LLIT(-2)
+	JMP  rhloop
+
+rnot1:
+	CMPL lazy2-92(SP), $0
+	JEQ  rnolazy2
+	LADJUST(radj3)
+	MOVL curlen-96(SP), R10
+	DECL R10
+	MOVL depth-88(SP), R12
+	SHRL $2, R12
+	LRSEARCH(t3ns, t3sl, t3c4, t3l4, t3a4, t3hv, t3nb, t3l5, t3n5, t3a5, t3cd, t3e8, t3e1, t3d24, t3d16, t3d8, t3dd, t3ed, t3an, t3rl, t3ot)
+	MOVQ BX, AX
+	SUBQ R8, AX
+	INCQ BX
+	LBETTER(6, rnot2)
+	MOVL R10, curlen-96(SP)
+	MOVQ AX, curoff-104(SP)
+	LLIT(-3)
+	LLIT(-2)
+	JMP  rhloop
+
+rnot2:
+	MOVL curlen-96(SP), R10
+	MOVQ curoff-104(SP), AX
+	LMATCH
+	CMPL R10, $3
+	JBE  rend
+	LEAL -3(R10), R12
+	LRSKIP(rsk1, rrs1, rp11, rsl1, rns1, rdn1)
+	JMP  rend
+
+rnolazy2:
+	MOVL curlen-96(SP), R10
+	MOVQ curoff-104(SP), AX
+	LMATCH
+	LEAL -2(R10), R12
+	LRSKIP(rsk2, rrs2, rp12, rsl2, rns2, rdn2)
+	JMP  rend
+
+rnice:
+	MOVQ curoff-104(SP), AX
+	LMATCH
+	LEAL -1(R10), R12
+	LRSKIP(rsk3, rrs3, rp13, rsl3, rns3, rdn3)
+	JMP  rend
+
+rlit:
+	LLIT(0)
+	INCQ BX
+
+rend:
+	CMPQ BX, blockend-40(SP)
+	JAE  rdone
+	CMPQ R9, seqend-48(SP)
+	JAE  rdone
+	MOVQ stats-24(SP), CX
+	CMPL OBS_NUM(CX), $512
+	JB   rstep
+	MOVQ BX, CX
+	SUBQ blockbegin-56(SP), CX
+	CMPQ CX, $5000
+	JLT  rstep
+	MOVQ inend-32(SP), CX
+	SUBQ BX, CX
+	CMPQ CX, $5000
+	JLT  rstep
+
+rdone:
+	MOVQ st+56(FP), AX
+	MOVQ pg+0(FP), DX
+	LEAQ GSEQ_OFF(DX), DX
+	SUBQ DX, R9
+	SHRQ $3, R9
+	MOVQ R9, 40(AX)
+	MOVQ in_base+32(FP), R9
+	SUBQ R9, BX
+	MOVQ BX, 0(AX)
+	SUBQ R9, R13
+	MOVQ R13, 8(AX)
+	MOVL R11, 48(AX)
+	MOVL BP, 52(AX)
+	MOVL maxlen-80(SP), CX
+	MOVL CX, 60(AX)
+	MOVL nicelen-84(SP), CX
+	MOVL CX, 64(AX)
+	RET

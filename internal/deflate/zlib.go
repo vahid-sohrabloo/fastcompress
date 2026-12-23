@@ -34,7 +34,7 @@ const (
 // Adler-32 of src) and returns the compressed size, or 0 if dst is too small
 // (dst bytes may have been written even then). The output is byte-identical
 // to libdeflate's. A buffer of ZlibCompressBound(len(src)) bytes is always
-// large enough. CompressZlib does not allocate.
+// large enough. CompressZlib allocates only as Compress does.
 // port of libdeflate_zlib_compress
 func (c *Compressor) CompressZlib(dst, src []byte) int {
 	if len(dst) <= zlibMinOverhead {

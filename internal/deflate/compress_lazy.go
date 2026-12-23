@@ -80,11 +80,23 @@ func deflateCompressLazyGeneric(c *Compressor, in []byte, os *outputBitstream, l
 	pg := c.pg
 	mf := &pg.hcMf
 	stats := &c.splitStats
+	// not in C (hc_rows.go): the chains as rows of links with the assembly
+	// loop, except on small inputs; the output is the same.
+	rows := useHCRows && (useLazyLoopAsm || hcRowsGo) && inEnd > hcRowsMinInput
+	if rows && pg.rowMf == nil {
+		pg.rowMf = new(hcRowMatchfinder)
+	}
 
-	if !pg.mfClean { // not in C: clean means the tables are as init leaves them
-		mf.init()
+	// not in C: clean means the tables are as init leaves them
+	if !pg.mfClean || rows != pg.rows {
+		if rows {
+			pg.rowMf.init()
+		} else {
+			mf.init()
+		}
 	}
 	pg.mfClean = false
+	pg.rows = rows
 	// not in C (matchfinder_clear.go): the full orders, from clean tables
 	pg.runB3, pg.runB4, pg.runClean = hcMatchfinderHash3Order, hcMatchfinderHash4Order, true
 	// deviation from C: CompressChunk's history in[:c.histLen] is run
@@ -93,7 +105,11 @@ func deflateCompressLazyGeneric(c *Compressor, in []byte, os *outputBitstream, l
 		seq := loadLE32(in, 0)
 		nextHashes[0] = lzHash(seq&0xFFFFFF, hcMatchfinderHash3Order)
 		nextHashes[1] = lzHash(seq, hcMatchfinderHash4Order)
-		mf.skipBytes(in, &inCurBase, 0, inEnd, uint32(c.histLen), &nextHashes)
+		if rows {
+			pg.rowMf.skipBytes(in, &inCurBase, 0, inEnd, uint32(c.histLen), &nextHashes)
+		} else {
+			mf.skipBytes(in, &inCurBase, 0, inEnd, uint32(c.histLen), &nextHashes)
+		}
 	}
 	inNext = c.histLen
 
@@ -111,8 +127,12 @@ func deflateCompressLazyGeneric(c *Compressor, in []byte, os *outputBitstream, l
 				if end == inEnd || os.overflow {
 					break
 				}
-				inCurBase = mf.skipRun(in, inCurBase, inNext, end, &nextHashes, hcMatchfinderHash3Order,
-					hcMatchfinderHash4Order)
+				if rows {
+					inCurBase = pg.rowMf.skipRun(in, inCurBase, inNext, end, &nextHashes)
+				} else {
+					inCurBase = mf.skipRun(in, inCurBase, inNext, end, &nextHashes, hcMatchfinderHash3Order,
+						hcMatchfinderHash4Order)
+				}
 				inNext = end
 				continue
 			}
@@ -126,7 +146,7 @@ func deflateCompressLazyGeneric(c *Compressor, in []byte, os *outputBitstream, l
 		c.beginSequences(&seqs[seq])
 		minLen := calculateMinMatchLen(in[inNext:inMaxBlockEnd], maxSearchDepth)
 		for {
-			if useLazyLoopAsm && inNext < nextRecalcMinLen {
+			if useLazyLoopAsm && (!rows || hcRowsDefault) && inNext < nextRecalcMinLen {
 				// The loop below in assembly; it returns at a position
 				// where the minimum match length is due for
 				// recalculation, or after the first position at which
@@ -138,7 +158,11 @@ func deflateCompressLazyGeneric(c *Compressor, in []byte, os *outputBitstream, l
 					inMaxBlockEnd: inMaxBlockEnd, nextRecalcMinLen: nextRecalcMinLen, seq: seq,
 					nextHash3: nextHashes[0], nextHash4: nextHashes[1], minLen: minLen, maxLen: maxLen,
 					niceLen: niceLen, maxSearchDepth: maxSearchDepth, lazy2: b2u(lazy2)}
-				lazyLoopAsm(pg, &c.freqs, stats, in, &st)
+				if rows {
+					lazyRowLoopAsm(pg, pg.rowMf, &c.freqs, stats, in, &st)
+				} else {
+					lazyLoopAsm(pg, &c.freqs, stats, in, &st)
+				}
 				inNext, inCurBase, seq = st.inNext, st.inCurBase, st.seq
 				nextHashes = [2]uint32{st.nextHash3, st.nextHash4}
 				maxLen, niceLen = st.maxLen, st.niceLen
@@ -159,8 +183,14 @@ func deflateCompressLazyGeneric(c *Compressor, in []byte, os *outputBitstream, l
 
 			// Find the longest match at the current position.
 			maxLen, niceLen = adjustMaxAndNiceLen(maxLen, niceLen, inEnd-inNext)
-			curLen, curOffset := mf.search(in, &inCurBase, inNext, minLen-1, maxLen, niceLen,
-				maxSearchDepth, &nextHashes)
+			var curLen, curOffset uint32
+			if rows {
+				curLen, curOffset = pg.rowMf.longestMatch(in, &inCurBase, inNext, minLen-1, maxLen, niceLen,
+					maxSearchDepth, &nextHashes)
+			} else {
+				curLen, curOffset = mf.search(in, &inCurBase, inNext, minLen-1, maxLen, niceLen,
+					maxSearchDepth, &nextHashes)
+			}
 			if curLen < minLen || (curLen == deflateMinMatchLen && curOffset > 8192) {
 				// No match found. Choose a literal.
 				c.chooseLiteralStats(uint32(in[inNext]), true, &seqs[seq])
@@ -175,7 +205,11 @@ func deflateCompressLazyGeneric(c *Compressor, in []byte, os *outputBitstream, l
 					// If it's very long, choose it immediately.
 					if curLen >= niceLen {
 						seq = c.chooseMatchStats(curLen, curOffset, true, seqs, seq)
-						mf.skipBytes(in, &inCurBase, inNext, inEnd, curLen-1, &nextHashes)
+						if rows {
+							pg.rowMf.skipBytes(in, &inCurBase, inNext, inEnd, curLen-1, &nextHashes)
+						} else {
+							mf.skipBytes(in, &inCurBase, inNext, inEnd, curLen-1, &nextHashes)
+						}
 						inNext += int(curLen - 1)
 						break
 					}
@@ -185,8 +219,14 @@ func deflateCompressLazyGeneric(c *Compressor, in []byte, os *outputBitstream, l
 					// current position, only half the
 					// max_search_depth is used for the next one.
 					maxLen, niceLen = adjustMaxAndNiceLen(maxLen, niceLen, inEnd-inNext)
-					nextLen, nextOffset := mf.search(in, &inCurBase, inNext, curLen-1, maxLen,
-						niceLen, maxSearchDepth>>1, &nextHashes)
+					var nextLen, nextOffset uint32
+					if rows {
+						nextLen, nextOffset = pg.rowMf.longestMatch(in, &inCurBase, inNext, curLen-1, maxLen,
+							niceLen, maxSearchDepth>>1, &nextHashes)
+					} else {
+						nextLen, nextOffset = mf.search(in, &inCurBase, inNext, curLen-1, maxLen,
+							niceLen, maxSearchDepth>>1, &nextHashes)
+					}
 					inNext++
 					if lazyNextIsBetter(curLen, curOffset, nextLen, nextOffset, 2) {
 						// Found a better match at the next position.
@@ -200,8 +240,13 @@ func deflateCompressLazyGeneric(c *Compressor, in []byte, os *outputBitstream, l
 					if lazy2 {
 						// In lazy2 mode, look ahead another position.
 						maxLen, niceLen = adjustMaxAndNiceLen(maxLen, niceLen, inEnd-inNext)
-						nextLen, nextOffset = mf.search(in, &inCurBase, inNext, curLen-1, maxLen,
-							niceLen, maxSearchDepth>>2, &nextHashes)
+						if rows {
+							nextLen, nextOffset = pg.rowMf.longestMatch(in, &inCurBase, inNext, curLen-1, maxLen,
+								niceLen, maxSearchDepth>>2, &nextHashes)
+						} else {
+							nextLen, nextOffset = mf.search(in, &inCurBase, inNext, curLen-1, maxLen,
+								niceLen, maxSearchDepth>>2, &nextHashes)
+						}
 						inNext++
 						if lazyNextIsBetter(curLen, curOffset, nextLen, nextOffset, 6) {
 							// There's a much better match two
@@ -215,14 +260,22 @@ func deflateCompressLazyGeneric(c *Compressor, in []byte, os *outputBitstream, l
 						// positions. Output the current match.
 						seq = c.chooseMatchStats(curLen, curOffset, true, seqs, seq)
 						if curLen > 3 {
-							mf.skipBytes(in, &inCurBase, inNext, inEnd, curLen-3, &nextHashes)
+							if rows {
+								pg.rowMf.skipBytes(in, &inCurBase, inNext, inEnd, curLen-3, &nextHashes)
+							} else {
+								mf.skipBytes(in, &inCurBase, inNext, inEnd, curLen-3, &nextHashes)
+							}
 							inNext += int(curLen - 3)
 						}
 					} else {
 						// No better match at the next position. Output
 						// the current match.
 						seq = c.chooseMatchStats(curLen, curOffset, true, seqs, seq)
-						mf.skipBytes(in, &inCurBase, inNext, inEnd, curLen-2, &nextHashes)
+						if rows {
+							pg.rowMf.skipBytes(in, &inCurBase, inNext, inEnd, curLen-2, &nextHashes)
+						} else {
+							mf.skipBytes(in, &inCurBase, inNext, inEnd, curLen-2, &nextHashes)
+						}
 						inNext += int(curLen - 2)
 					}
 					break

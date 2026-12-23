@@ -80,10 +80,14 @@ func runHcmfScript(t testing.TB, script []byte) []byte {
 			if c.Compress(dst, buf) == 0 {
 				t.Fatal("compress failed")
 			}
+			mf := &c.pg.hcMf
+			if c.pg.rows {
+				mf = c.pg.rowMf.asHC()
+			}
 			if full {
-				out = append(out, hcmfDump(&c.pg.hcMf)...)
+				out = append(out, hcmfDump(mf)...)
 			} else {
-				out = binary.LittleEndian.AppendUint64(out, hcmfHash(&c.pg.hcMf))
+				out = binary.LittleEndian.AppendUint64(out, hcmfHash(mf))
 			}
 		default:
 			t.Fatalf("bad script op %q at %d", op, p-1)

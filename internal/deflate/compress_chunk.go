@@ -50,7 +50,8 @@ const syncMarkerMaxLen = 5
 // history and src may be adjacent in one buffer (history directly followed
 // by src), which avoids a copy; otherwise they are copied into a buffer
 // kept by the Compressor (allocated on first use, reused afterwards). dst
-// must not overlap either. CompressChunk does not otherwise allocate.
+// must not overlap either. CompressChunk does not otherwise allocate (but
+// see Compress: with history, more than 2560 bytes of history and src).
 func (c *Compressor) CompressChunk(dst, history, src []byte, final bool) int {
 	if len(history) > matchfinderWindowSize {
 		history = history[len(history)-matchfinderWindowSize:]

@@ -332,7 +332,8 @@ The whole-buffer API:
   libdeflate does (differential tests against the C library).
 - No allocation per call with reused instances, except when an
   `AppendCompress` / `AppendDecompress` dst lacks the capacity (pool them:
-  a level 6 compressor holds about 660 KiB, levels 10..12 about 8.6 MiB,
+  a level 6 compressor holds about 660 KiB, plus 448 KiB on amd64
+  allocated by its first call with more than 2560 bytes at levels 5..9, levels 10..12 about 8.6 MiB,
   plus about 165 KiB once `SetSkipIncompressibleMode(SkipSafe)` has been turned on (about
   50 KiB for `SkipFast`), kept
   and reused if it is turned off and on again, a decompressor 13 KiB); instances are not safe for concurrent use. A

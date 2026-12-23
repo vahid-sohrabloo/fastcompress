@@ -22,25 +22,33 @@ import (
 
 // greedyAsmEnv holds the guarded memory and the compressors of one level.
 type greedyAsmEnv struct {
-	pgAfter, pgBefore *greedyState
-	inAfter, inBefore []byte
-	maxIn             int
-	refC, asmC        []*Compressor // index level-2
-	refDst, asmDst    []byte
-	start             *greedyState // the state both runs start from
+	pgAfter, pgBefore   *greedyState
+	rowAfter, rowBefore *hcRowMatchfinder // the rows matchfinder of the levels that use it
+	startRow            *hcRowMatchfinder
+	inAfter, inBefore   []byte
+	maxIn               int
+	refC, asmC          []*Compressor // index level-2
+	refDst, asmDst      []byte
+	start               *greedyState // the state both runs start from
 }
 
 func newGreedyAsmEnv(t testing.TB, maxIn int) *greedyAsmEnv {
 	size := int(unsafe.Sizeof(greedyState{}))
 	a := guardmem.After(t, size)
 	b := guardmem.Before(t, size)
+	rsize := int(unsafe.Sizeof(hcRowMatchfinder{}))
+	ra := guardmem.After(t, rsize)
+	rb := guardmem.Before(t, rsize)
 	e := &greedyAsmEnv{
-		pgAfter:  (*greedyState)(unsafe.Pointer(&a[0])),
-		pgBefore: (*greedyState)(unsafe.Pointer(&b[0])),
-		inAfter:  guardmem.After(t, maxIn),
-		inBefore: guardmem.Before(t, maxIn),
-		maxIn:    maxIn,
-		start:    new(greedyState),
+		pgAfter:   (*greedyState)(unsafe.Pointer(&a[0])),
+		pgBefore:  (*greedyState)(unsafe.Pointer(&b[0])),
+		rowAfter:  (*hcRowMatchfinder)(unsafe.Pointer(&ra[0])),
+		rowBefore: (*hcRowMatchfinder)(unsafe.Pointer(&rb[0])),
+		startRow:  new(hcRowMatchfinder),
+		inAfter:   guardmem.After(t, maxIn),
+		inBefore:  guardmem.Before(t, maxIn),
+		maxIn:     maxIn,
+		start:     new(greedyState),
 	}
 	for level := 2; level <= 9; level++ {
 		e.refC = append(e.refC, mustCompressor(t, level))
@@ -62,6 +70,13 @@ func poisonNextTab(mf *hcMatchfinder) {
 	}
 }
 
+// poisonRows fills rowTab with a pattern unlike the rows a run stores.
+func poisonRows(mf *hcRowMatchfinder) {
+	for i := range mf.rowTab {
+		mf.rowTab[i] = uint64(i)*0x9E3779B97F4A7C15 + 3
+	}
+}
+
 // checkGreedyAsm compresses history+data (history <= 32 KiB) at level 2..9
 // with the assembly off and on, fails on any difference and returns the
 // output.
@@ -73,24 +88,34 @@ func checkGreedyAsm(t testing.TB, e *greedyAsmEnv, level int, history, data []by
 	}
 	h := len(history)
 	refC, asmC := e.refC[level-2], e.asmC[level-2]
+	defer func(saved bool) { hcRowsGo = saved }(hcRowsGo)
+	hcRowsGo = true // the Go reference runs with the rows too
 	ref := append(bytes.Clone(history), data...)
 	// Both runs start from the same state, a reused compressor's with
 	// next_tab (which init does not reset) poisoned, so that a next_tab store
 	// one run misses shows up in the table compare.
 	poisonNextTab(&refC.pg.hcMf)
+	if refC.pg.rowMf == nil {
+		refC.pg.rowMf = new(hcRowMatchfinder)
+	}
+	poisonRows(refC.pg.rowMf)
 	*e.start = *refC.pg
+	*e.startRow = *refC.pg.rowMf
 	var want int
 	withDeflateAsm(false, func() { want = refC.CompressChunk(e.refDst, ref[:h], ref[h:], final) })
 	heapPg := asmC.pg
 	for i, l := range []struct {
-		pg *greedyState
-		in []byte
+		pg  *greedyState
+		row *hcRowMatchfinder
+		in  []byte
 	}{
-		{e.pgAfter, e.inAfter[e.maxIn-n:]},
-		{e.pgBefore, e.inBefore[:n:n]},
+		{e.pgAfter, e.rowAfter, e.inAfter[e.maxIn-n:]},
+		{e.pgBefore, e.rowBefore, e.inBefore[:n:n]},
 	} {
 		copy(l.in, ref)
 		*l.pg = *e.start
+		*l.row = *e.startRow
+		l.pg.rowMf = l.row
 		asmC.pg = l.pg
 		var got int
 		withDeflateAsm(true, func() { got = asmC.CompressChunk(e.asmDst, l.in[:h], l.in[h:], final) })
@@ -99,7 +124,7 @@ func checkGreedyAsm(t testing.TB, e *greedyAsmEnv, level int, history, data []by
 		case got != want || !bytes.Equal(e.asmDst[:got], e.refDst[:want]):
 			t.Fatalf("level %d, layout %d, history %d, %d bytes, final %v: output differs (%d vs %d bytes)", level,
 				i, h, len(data), final, got, want)
-		case l.pg.hcMf != refC.pg.hcMf:
+		case l.pg.hcMf != refC.pg.hcMf || *l.row != *refC.pg.rowMf:
 			t.Fatalf("level %d, layout %d, history %d, %d bytes: matchfinder tables differ", level, i, h, len(data))
 		case l.pg.sequences != refC.pg.sequences:
 			t.Fatalf("level %d, layout %d, history %d, %d bytes: sequences differ", level, i, h, len(data))
