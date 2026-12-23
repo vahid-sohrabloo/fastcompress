@@ -38,18 +38,21 @@ done:
 // Mirrors compressBlockFastNoDictGeneric's loop (C: zstd_fast.c:
 // ZSTD_compressBlock_fast_noDict_generic, _start to _cleanup).
 //
-// Registers in the search loop: SI b, DI hashTable, R8 ip0, R9 ip1, R10 ip2
-// (ip3 = ip2 + 1), R11 hash0, R12 hash1, R13 matchIdx, R14 rep1,
-// BX baseIdx, R15 b - baseIdx (so an index addresses b directly; no calls
-// in the loop, so the GC never sees it), CX hShift, AX/DX scratch. BX, R15
+// Positions are window indices (ip0 is current0) and SI is b - baseIdx, so
+// an index addresses b directly (the helpers are only called with SI +
+// index, and the GC never sees SI: b stays in its argument slot).
+// Registers in the search loop: SI b - baseIdx, DI hashTable, R8 ip0, R9
+// ip1, R10 ip2 (ip3 = ip2 + 1), R11 hash0, R12 hash1, R13 matchIdx, R14
+// rep1, BX prefixStartIndex, R15 ilimit - 1, CX hShift, AX/DX scratch. BX
 // and CX are reloaded at start. rep2, anchor, nSeq and nLits live in their
-// argument and result slots; the frame holds current0 at 0(SP), ilimit at
-// 8(SP), step at 16(SP) and nextStep at 24(SP); BP holds prime << mlsShift.
+// argument and result slots (iend and anchor as indices until cleanup);
+// the frame holds current0 at 0(SP) (stored on a hit), ilimit at 8(SP),
+// step at 16(SP) and nextStep at 24(SP); BP holds prime << mlsShift.
 // After a match: R8 ip0, DX match0, AX mLength, R12 offBase.
 // CANDIDATE(hit, miss): compare the 4 bytes at matchIdx (R13) with ip0's,
 // going to hit if they match; a miss falls through to the label miss,
-// which must follow. matchIdx < current0 (AX), else bad; with
-// prefixStartIndex <= matchIdx, R15 + matchIdx lies in b[prefixStart:ip0]
+// which must follow. matchIdx < current0 (R8), else bad; with
+// prefixStartIndex <= matchIdx, SI + matchIdx lies in b[prefixStart:ip0]
 // (the Go caller checks prefixStartIndex >= baseIdx).
 //
 // compressBlockFastAsm branches on matchIdx >= prefixStartIndex, which
@@ -61,11 +64,11 @@ done:
 // while the table still holds many entries from before the window (a young
 // frame in a reused context), where the branch mispredicts.
 #define CANDIDATE(hit, miss) \
-	CMPL R13, prefixStartIndex+64(FP); \
+	CMPL R13, BX; \
 	JB   miss; \
-	CMPL R13, AX; \
+	CMPL R13, R8; \
 	JAE  bad; \
-	MOVL (R15)(R13*1), DX; \
+	MOVL (SI)(R13*1), DX; \
 	CMPL DX, (SI)(R8*1); \
 	JEQ  hit
 
@@ -74,11 +77,11 @@ TEXT ·compressBlockFastAsm(SB), NOSPLIT, $40-152
 
 #undef CANDIDATE
 #define CANDIDATE(hit, miss) \
-	CMPL    R13, AX; \
+	CMPL    R13, R8; \
 	JAE     bad; \
-	CMPL    R13, prefixStartIndex+64(FP); \
-	CMOVLCS AX, R13; \
-	MOVL    (R15)(R13*1), DX; \
+	CMPL    R13, BX; \
+	CMOVLCS R8, R13; \
+	MOVL    (SI)(R13*1), DX; \
 	ADCL    $0, DX; \
 	CMPL    DX, (SI)(R8*1); \
 	JEQ     hit

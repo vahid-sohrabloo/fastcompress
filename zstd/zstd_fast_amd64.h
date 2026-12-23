@@ -1,6 +1,6 @@
 // Code included by zstd_fast_amd64.s: the body of compressBlockFastAsm
 // and compressBlockFastAsmStale, which differ only in CANDIDATE(hit, miss), the
-// test of the candidate at matchIdx (R13) against ip0 (current0 in AX).
+// test of the candidate at matchIdx (R13) against ip0 (current0 in R8).
 //
 // go vet's asmdecl does not read #included files, so it does not check
 // this body: every name+off(FP) here must match, by hand, the Go
@@ -19,11 +19,19 @@
 // output on their inputs.
 
 	MOVQ hashTable+0(FP), DI
+	// Positions (ip, anchor, iend) are window indices from here on, and
+	// SI = b - baseIdx, so an index addresses b directly and is its own
+	// current. The helpers called do not touch SI.
+	MOVL baseIdx+68(FP), DX
 	MOVQ b+8(FP), SI
+	SUBQ DX, SI
 	MOVL rep1+72(FP), R14
 	MOVQ ip0+32(FP), R8
+	ADDQ DX, R8
 	MOVQ istart+40(FP), AX
+	ADDQ DX, AX
 	MOVQ AX, anchor+112(FP)
+	ADDQ DX, iend+48(FP)
 	MOVQ $0, nSeq+120(FP)
 	MOVQ $0, nLits+128(FP)
 	MOVL $0, llType+144(FP)
@@ -31,6 +39,7 @@
 	MOVQ iend+48(FP), AX
 	SUBQ $8, AX
 	MOVQ AX, 8(SP)          // ilimit = iend - HASH_READ_SIZE
+	LEAQ -1(AX), R15        // ilimit - 1: ip3 < ilimit is ip2 < R15
 	MOVQ prime+104(FP), AX
 	MOVQ mlsShift+88(FP), CX
 	SHLQ CX, AX
@@ -43,12 +52,9 @@ start:
 	LEAQ 128(R8), AX
 	MOVQ AX, 24(SP)         // nextStep = ip0 + kStepIncr
 	LEAQ 1(R8), R9
-	LEAQ 1(R10), AX         // ip3
-	CMPQ AX, 8(SP)
+	CMPQ R10, R15           // ip3 >= ilimit
 	JGE  cleanup
-	MOVL baseIdx+68(FP), BX
-	MOVQ SI, R15
-	SUBQ BX, R15
+	MOVL prefixStartIndex+64(FP), BX // reloaded here, as fastCount clobbers it
 	MOVQ hShift+96(FP), CX
 	HASHF(R8, R11)
 	HASHF(R9, R12)
@@ -66,10 +72,7 @@ inner:
 	MOVQ R10, AX
 	SUBQ R14, AX
 	MOVL (SI)(AX*1), DX
-	// current0 = idx(ip0); hashTable[hash0] = current0
-	LEAL (R8)(BX*1), AX
-	MOVL AX, 0(SP)
-	MOVL AX, (DI)(R11*4)
+	MOVL R8, (DI)(R11*4)   // hashTable[hash0] = current0
 	// repcode at ip2. The misses fall through: the loop's only taken
 	// branch is then the one back to inner (C's layout).
 	CMPL  DX, (SI)(R10*1)
@@ -85,9 +88,7 @@ miss1:
 	MOVQ R9, R8            // ip0 = ip1
 	MOVQ R10, R9           // ip1 = ip2
 	INCQ R10               // ip2 = ip3
-	LEAL (R8)(BX*1), AX
-	MOVL AX, 0(SP)
-	MOVL AX, (DI)(R11*4)
+	MOVL R8, (DI)(R11*4)
 	CANDIDATE(hit2, miss2)
 
 miss2:
@@ -102,8 +103,7 @@ miss2:
 	JGE  stepinc
 
 nostep:
-	LEAQ 1(R10), AX
-	CMPQ AX, 8(SP)
+	CMPQ R10, R15
 	JLT  inner
 	JMP  cleanup
 
@@ -117,20 +117,20 @@ stepinc:
 maybeRep:
 	TESTL R14, R14
 	JEQ   norep
-	LEAL  (R9)(BX*1), AX
-	MOVL  AX, (DI)(R12*4)  // hashTable[hash1] = idx(ip1)
+	MOVL  R8, 0(SP)        // current0
+	MOVL  R9, (DI)(R12*4)  // hashTable[hash1] = idx(ip1)
 	JMP   foundrep
 
 hit1:
-	LEAL (R9)(BX*1), AX
-	MOVL AX, (DI)(R12*4)   // hashTable[hash1] = idx(ip1)
+	MOVL R8, 0(SP)         // current0
+	MOVL R9, (DI)(R12*4)   // hashTable[hash1] = idx(ip1)
 	JMP  foundoffset
 
 hit2:
+	MOVL R8, 0(SP)
 	CMPQ 16(SP), $4
 	JA   foundoffset
-	LEAL (R9)(BX*1), AX
-	MOVL AX, (DI)(R12*4)
+	MOVL R9, (DI)(R12*4)
 	JMP  foundoffset
 
 foundrep:
@@ -152,8 +152,7 @@ rep0:
 	JMP  match
 
 foundoffset:
-	MOVL R13, DX
-	SUBL BX, DX            // match0
+	MOVL R13, DX           // match0
 	MOVL R14, rep2+76(FP)  // rep2 = rep1
 	MOVQ R8, R14
 	SUBQ DX, R14           // rep1 = ip0 - match0
@@ -163,7 +162,7 @@ foundoffset:
 back:
 	CMPQ    R8, anchor+112(FP)
 	JLE     match
-	CMPQ    DX, prefixStart+56(FP)
+	CMPQ    DX, BX         // prefixStartIndex
 	JLE     match
 	MOVBLZX -1(SI)(R8*1), CX
 	MOVBLZX -1(SI)(DX*1), R11
@@ -246,15 +245,11 @@ aftermatch:
 	// Fill table
 	MOVL 0(SP), R13
 	ADDL $2, R13           // current0 + 2
-	MOVL R13, R9
-	SUBL baseIdx+68(FP), R9
-	HASH(R9, R11)
+	HASH(R13, R11)
 	MOVL R13, (DI)(R11*4)
 	LEAQ -2(R8), R9
 	HASH(R9, R11)
-	MOVL baseIdx+68(FP), R13
-	ADDL R9, R13
-	MOVL R13, (DI)(R11*4)
+	MOVL R9, (DI)(R11*4)
 
 	MOVL  rep2+76(FP), R13
 	TESTL R13, R13
@@ -283,9 +278,7 @@ reploop:
 	MOVL CX, R14
 	// hashTable[hash(ip0)] = idx(ip0)
 	HASH(R8, R11)
-	MOVL baseIdx+68(FP), R13
-	ADDL R8, R13
-	MOVL R13, (DI)(R11*4)
+	MOVL R8, (DI)(R11*4)
 	// store the sequence (no literals, repcode1ToOffBase), as store does
 	MOVQ seqs+16(FP), R10
 	MOVQ nSeq+120(FP), R11
@@ -305,6 +298,8 @@ repshort:
 	JMP  reploop
 
 cleanup:
+	MOVL baseIdx+68(FP), DX
+	SUBQ DX, anchor+112(FP) // back to an offset in b
 	MOVL R14, rep1Out+136(FP)
 	MOVL rep2+76(FP), AX
 	MOVL AX, rep2Out+140(FP)
