@@ -349,6 +349,13 @@ jobs:
       # Every ./zstd test in exactly one zstd group; the named ones exist.
       - name: zstd test groups
         run: scripts/ci-groups.sh -check
+      # The generated lazy-parser assembly is what its generators write.
+      - name: Generated assembly is up to date
+        run: |
+          cd zstd
+          go run zstd_lazy_gen_row_amd64.go
+          go run zstd_lazy_gen_row_arm64.go
+          git diff --exit-code -- .
 
   # fcgzhttp is a nested module with its own version tags, so ./... from
   # the root skips it. No go.sum is checked in: with the replace directive
