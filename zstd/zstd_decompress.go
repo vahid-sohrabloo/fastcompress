@@ -664,6 +664,7 @@ type dBlockState struct {
 	llTptr, mlTptr, ofTptr              []seqSymbol
 	hufPtr                              *huf.DTable
 	litEntropy, fseEntropy, ddictIsCold bool
+	ddictFresh                          bool
 	// The tables saved: only those a later block can read, d's own table
 	// with its entropy flag set (a repeat mode reads it through the
 	// pointer). Any other table of d is rebuilt before it is read, so its
@@ -695,7 +696,7 @@ func (d *dctx) saveBlockState() {
 	}
 	b.entropy.rep = d.entropy.rep
 	b.llTptr, b.mlTptr, b.ofTptr, b.hufPtr = d.llTptr, d.mlTptr, d.ofTptr, d.hufPtr
-	b.litEntropy, b.fseEntropy, b.ddictIsCold = d.litEntropy, d.fseEntropy, d.ddictIsCold
+	b.litEntropy, b.fseEntropy, b.ddictIsCold, b.ddictFresh = d.litEntropy, d.fseEntropy, d.ddictIsCold, d.ddictFresh
 }
 
 // restoreBlockState restores what saveBlockState saved.
@@ -715,7 +716,7 @@ func (d *dctx) restoreBlockState() {
 	}
 	d.entropy.rep = b.entropy.rep
 	d.llTptr, d.mlTptr, d.ofTptr, d.hufPtr = b.llTptr, b.mlTptr, b.ofTptr, b.hufPtr
-	d.litEntropy, d.fseEntropy, d.ddictIsCold = b.litEntropy, b.fseEntropy, b.ddictIsCold
+	d.litEntropy, d.fseEntropy, d.ddictIsCold, d.ddictFresh = b.litEntropy, b.fseEntropy, b.ddictIsCold, b.ddictFresh
 }
 
 // sameTable reports whether a starts where b does.
@@ -1332,7 +1333,7 @@ func growBuf(b []byte, n, limit int) []byte {
 // output in it moves with it: when the current segment is in outBuff,
 // prevDst follows (the offsets C keeps as pointers stay valid). Once the
 // buffer has wrapped it is never grown again (decompressStream grows it to
-// outBuffSize first), so the extDict is never left in an old copy.
+// outFrameSize first), so the extDict is never left in an old copy.
 func (d *dctx) growOutBuff(n int) {
 	if n <= len(d.outBuff) {
 		return
@@ -1352,7 +1353,7 @@ func (d *dctx) decompressContinueStream(src []byte, srcSize uint) dErr {
 	isSkipFrame := d.isSkipFrame()
 	dstSize := 0
 	if !isSkipFrame {
-		dstSize = d.outBuffSize - d.outStart
+		dstSize = d.outFrameSize - d.outStart
 	}
 	// Go: make room in outBuff for what this input can write (C's outBuff
 	// has dstSize bytes there): a raw block's bytes, an RLE block's size,
@@ -1396,7 +1397,7 @@ func (d *dctx) decompressContinueStream(src []byte, srcSize uint) dErr {
 				// unless it also runs out of its larger buffer (which an
 				// RLE block's size tells).
 				e = dErrDecodedBlockTooLarge
-			case uint64(d.outBuffSize) == d.fParams.frameContentSize && dstSize < int(d.fParams.blockSizeMax):
+			case uint64(d.outFrameSize) == d.fParams.frameContentSize && dstSize < int(d.fParams.blockSizeMax):
 				// Go: the buffer (not round: no wrap) is the frame content
 				// size, and less of it is left than a block may regenerate:
 				// the frame regenerates more than its content size. One-shot
@@ -1594,6 +1595,7 @@ func (d *dctx) decompressStreamCode(out *outBuffer, in *inBuffer) (int, dErr) {
 				d.inBuffSize = neededInBuffSize
 				d.outBuffSize = neededOutBuffSize
 			}
+			d.outFrameSize = neededOutBuffSize
 			d.streamStage = zdssRead
 			fallthrough
 
@@ -1666,12 +1668,12 @@ func (d *dctx) decompressStreamCode(out *outBuffer, in *inBuffer) (int, dErr) {
 					return fail(d.endErr)
 				}
 				d.streamStage = zdssRead
-				if uint64(d.outBuffSize) < d.fParams.frameContentSize &&
-					d.outStart+int(d.fParams.blockSizeMax) > d.outBuffSize {
+				if uint64(d.outFrameSize) < d.fParams.frameContentSize &&
+					d.outStart+int(d.fParams.blockSizeMax) > d.outFrameSize {
 					// restart filling outBuff from beginning. Go: the
 					// buffer gets its full size first, so it does not
 					// move while the extDict is in it.
-					d.growOutBuff(d.outBuffSize)
+					d.growOutBuff(d.outFrameSize)
 					d.outStart, d.outEnd = 0, 0
 				}
 				break

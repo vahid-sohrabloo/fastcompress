@@ -181,6 +181,10 @@ type dctx struct {
 	validateChecksum     bool   // C: int validateChecksum
 	dictID               uint32 // C: U32 dictID
 	ddictIsCold          bool   // C: int ddictIsCold
+	// ddictFresh: the frame has a dictionary and no block has decoded
+	// sequences yet, so a fresh context finds the dictionary cold (Go
+	// only, see decompressBlockInternal).
+	ddictFresh bool
 	// ddict is the dictionary decompressStream begins each frame with (C:
 	// ddict with dictUses ZSTD_use_indefinitely); nil for none.
 	ddict *ddict
@@ -227,6 +231,10 @@ type dctx struct {
 	outEnd      int
 	lhSize      int
 	hostageByte bool // C: U32 hostageByte
+	// outFrameSize (Go) is the frame's outBuffSize on a fresh context, the
+	// output space a frame decodes in: outBuff kept at a larger size from
+	// an earlier frame does not change a block's room, and so its error.
+	outFrameSize int
 	// endErr (Go) is an error found after a frame's last block, reported
 	// once that block's output is flushed (as DecodeAll delivers it).
 	endErr            dErr
