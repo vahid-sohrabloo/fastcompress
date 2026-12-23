@@ -465,7 +465,8 @@ On one 20-thread laptop a full-tier pass of internal/deflate takes about
 21 to 25 minutes per assembly mode. CI splits internal/deflate into those six
 partitions (`scripts/deflate-groups.sh -regex`), each a matrix job on amd64
 and arm64 (default build, then `-tags noasm`), plus jobs for the other
-packages and for 386 / race `-short`. Details:
+packages and for 386 / race `-short`. A pull request runs only the groups
+of the codecs it changes (`scripts/ci-groups.sh`). Details:
 [scripts/README-deflate-tests.md](scripts/README-deflate-tests.md).
 
 ## LZ4
