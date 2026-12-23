@@ -100,7 +100,7 @@ func TestAppendDecompressFrameLastBlockInPlace(t *testing.T) {
 				bad[last+r.IntN(2000)] ^= byte(1 + r.IntN(255))
 				out, errA := AppendDecompressFrame(make([]byte, 0, len(in)), bad, nil)
 				want, errB := io.ReadAll(NewReader(bytes.NewReader(bad)))
-				if frameErrName(errA) != frameErrName(errB) || errA == nil && !bytes.Equal(out, want) {
+				if frameErrName(errA) != frameErrName(errB) || !bytes.Equal(out, want) {
 					t.Fatalf("id %d indep %v: in place %v, stream %v", id, indep, errA, errB)
 				}
 			}
