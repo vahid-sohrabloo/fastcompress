@@ -294,90 +294,91 @@ x5overflow:
 	ORQ   R12, R8; \
 	ADDQ  R13, R9
 
+// LOOP10: the 10 codes before R14 (R14 -= 10) as C's loop adds them
+// (HUF_compress1X_usingCTable_internal_body_loop, kUnroll 5): the first 5
+// one by one into the container, the next 4 as a group and the 10th merged
+// apart from it (C >> n | G) >> n10 | e10 == C >> (n+n10) | (G >> n10 |
+// e10), the lengths summed apart from the shifts. LAST(r) is applied to
+// the 5th and 10th codes (noise clearing, C's kLastFast = 0, or nothing).
+// The same codes in the same order as two GROUP5, so the same stream.
+// Clobbers AX, BX, CX, DX, R11, R12, R13.
+#define LOOP10 \
+	MOVBLZX -1(R14), AX; \
+	MOVBLZX -2(R14), BX; \
+	SUBQ    $10, R14; \
+	MOVQ    (DI)(AX*8), AX; \
+	MOVQ    (DI)(BX*8), BX; \
+	MOVBLZX 7(R14), CX; \
+	MOVBLZX 6(R14), DX; \
+	MOVQ    (DI)(CX*8), CX; \
+	MOVQ    (DI)(DX*8), DX; \
+	MOVBLZX 5(R14), R11; \
+	MOVQ    (DI)(R11*8), R11; \
+	SHRXQ   AX, R8, R8; \
+	ORQ     AX, R8; \
+	LEAQ    (AX)(BX*1), R13; \
+	SHRXQ   BX, R8, R8; \
+	ORQ     BX, R8; \
+	ADDQ    CX, R13; \
+	SHRXQ   CX, R8, R8; \
+	ORQ     CX, R8; \
+	ADDQ    DX, R13; \
+	SHRXQ   DX, R8, R8; \
+	ORQ     DX, R8; \
+	ADDQ    R11, R13; \
+	SHRXQ   R11, R8, R8; \
+	LAST(R11); \
+	ORQ     R11, R8; \
+	ADDQ    R13, R9; \
+	FLUSHF; \
+	MOVBLZX 4(R14), AX; \
+	MOVBLZX 3(R14), BX; \
+	MOVBLZX 2(R14), CX; \
+	MOVBLZX 1(R14), DX; \
+	MOVBLZX (R14), R11; \
+	MOVQ    (DI)(AX*8), AX; \
+	MOVQ    (DI)(BX*8), BX; \
+	MOVQ    (DI)(CX*8), CX; \
+	MOVQ    (DI)(DX*8), DX; \
+	MOVQ    (DI)(R11*8), R11; \
+	LEAQ    (AX)(BX*1), R13; \
+	SHRXQ   BX, AX, R12; \
+	ORQ     BX, R12; \
+	ADDQ    CX, R13; \
+	SHRXQ   CX, R12, R12; \
+	ORQ     CX, R12; \
+	ADDQ    DX, R13; \
+	SHRXQ   DX, R12, R12; \
+	ORQ     DX, R12; \
+	ADDQ    R11, R13; \
+	ADDQ    R13, R9; \
+	SHRXQ   R13, R8, R8; \
+	SHRXQ   R11, R12, R12; \
+	LAST(R11); \
+	ORQ     R11, R8; \
+	ORQ     R12, R8; \
+	FLUSHF
+
 // func compress1XAsmBMI2x10(dst *byte, dstLen int, src *byte, srcLen int, ct *CElt) int
 //
 // compress1XAsmBMI2x5 with 10 codes per loop iteration and no clamp on the
 // flushes (C: HUF_compress1X_usingCTable_internal_body_loop with kUnroll 5
 // and kFastFlush, which it uses when dstLen >= HUF_tightCompressBound).
+// The loop adds codes in C's order (see LOOP10).
 // Preconditions: tableLog <= 11 and dstLen >= srcLen*tableLog/8 + 8, so no
 // flush before the end mark writes past dst + dstLen - 8 (the end mark's
 // flush is clamped and checked as in compress1XAsm).
 TEXT ·compress1XAsmBMI2x10(SB), NOSPLIT, $0-48
-	MOVQ dst+0(FP), R10
-	MOVQ dstLen+8(FP), R11
-	LEAQ -8(R10)(R11*1), R11
-	MOVQ src+16(FP), SI
-	MOVQ srcLen+24(FP), DX
-	MOVQ ct+32(FP), DI
-	XORL R8, R8
-	XORL R9, R9
-	// first srcLen % 5 symbols, from the end (at most 4 codes)
-	MOVQ DX, AX
-	MOVQ $0xCCCCCCCCCCCCCCCD, CX
-	MULQ CX                 // DX:AX = srcLen * ceil(2^66 / 5)
-	SHRQ $2, DX             // srcLen / 5
-	MOVQ DX, R14
-	LEAQ (DX)(DX*4), CX
-	MOVQ srcLen+24(FP), DX
-	SUBQ DX, CX
-	NEGQ CX                 // srcLen % 5
+#define LAST(r) ANDQ $-16, r
+#include "huf_compress_x10_amd64.h"
 
-x10rem:
-	TESTQ CX, CX
-	JEQ   x10odd
-	DECQ  CX
-	DECQ  DX
-	MOVBLZX (SI)(DX*1), BX
-	MOVQ    (DI)(BX*8), AX
-	SHRXQ   AX, R8, R8
-	ORQ     AX, R8
-	ADDQ    AX, R9
-	JMP   x10rem
-
-x10odd:
-	FLUSHF
-	// an odd number of 5-code groups: one group first
-	TESTQ $1, R14
-	JEQ   x10check
-	SUBQ  $5, DX
-	GROUP5(0)
-	MERGE
-	FLUSHF
-
-x10check:
-	TESTQ DX, DX
-	JEQ   x10close
-	PCALIGN $16
-
-x10loop:
-	SUBQ $10, DX
-	GROUP5(5)
-	MERGE
-	FLUSHF
-	GROUP5(0)
-	MERGE
-	FLUSHF
-	TESTQ DX, DX
-	JNE   x10loop
-
-x10close:
-	SHRQ $1, R8
-	MOVQ $0x8000000000000000, AX
-	ORQ  AX, R8
-	INCQ R9
-	FLUSHX
-	CMPQ R10, R11
-	JAE  x10overflow
-	MOVQ R9, CX
-	SUBQ dst+0(FP), R10
-	TESTQ CX, CX
-	JEQ  x10nopad
-	INCQ R10
-
-x10nopad:
-	MOVQ R10, ret+40(FP)
-	RET
-
-x10overflow:
-	MOVQ $0, ret+40(FP)
-	RET
+// func compress1XAsmBMI2x10n(dst *byte, dstLen int, src *byte, srcLen int, ct *CElt) int
+//
+// compress1XAsmBMI2x10 without clearing the noise of each 5th code, for
+// tableLog <= 10: 7 + 5*10 valid bits leave the 4 noise bits below them
+// (C: kLastFast = 1 for tableLog 10; at 9 and below C unrolls further,
+// which measured slower here than this loop).
+TEXT ·compress1XAsmBMI2x10n(SB), NOSPLIT, $0-48
+#undef LAST
+#define LAST(r)
+#include "huf_compress_x10_amd64.h"

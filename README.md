@@ -433,7 +433,7 @@ match finder, the sequence writer of the block flush, the match finder's
 table init / rebase (SSE2), and, for the near-optimal levels 10..12, the
 binary-tree match finding loop (`btMatchLoopAsm`) and the backward
 min-cost-path pass (`minCostPathAsm`), and with `SetSmallInputTuning` the
-searches of levels 1 to 3, 5 and 6. The rest of levels 10..12 and
+searches of levels 1 to 6. The rest of levels 10..12 and
 Adler-32 are Go only; CRC-32 is `hash/crc32`. Each routine has a fuzz
 target comparing it with the Go code. On arm64 assembly runs the decoder's
 fast loop, the level 1 loop, the lazy / lazy2 loop of levels 5..9 and the
@@ -465,7 +465,8 @@ On one 20-thread laptop a full-tier pass of internal/deflate takes about
 21 to 25 minutes per assembly mode. CI splits internal/deflate into those six
 partitions (`scripts/deflate-groups.sh -regex`), each a matrix job on amd64
 and arm64 (default build, then `-tags noasm`), plus jobs for the other
-packages and for 386 / race `-short`. Details:
+packages and for 386 / race `-short`. A pull request runs only the groups
+of the codecs it changes (`scripts/ci-groups.sh`). Details:
 [scripts/README-deflate-tests.md](scripts/README-deflate-tests.md).
 
 ## LZ4

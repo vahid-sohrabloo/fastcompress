@@ -12,5 +12,6 @@ func hufAsmVariants() []hufVariant {
 		{"bmi2", compress1XAsmBMI2, TableLogMax, bmi2, false},
 		{"bmi2x5", compress1XAsmBMI2x5, 11, bmi2, false},
 		{"bmi2x10", compress1XAsmBMI2x10, 11, bmi2, true},
+		{"bmi2x10n", compress1XAsmBMI2x10n, 10, bmi2, true},
 	}
 }

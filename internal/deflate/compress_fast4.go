@@ -81,89 +81,109 @@ func deflateCompressFast4(c *Compressor, in []byte, os *outputBitstream) {
 	blockBegin, nextEmit, s := 0, 0, 0
 	for {
 		sLimit := fsLimit(s, len(in))
-	outer:
-		for {
-			var t int
-			var l uint32
+		if useF4LoopAsm {
+			// The loop "outer" below in assembly, as in deflateCompressFast3.
+			st := fsLoopState{s: s, nextEmit: nextEmit, seq: seq, matched: matched, sLimit: sLimit, base: base, count: 1}
 			for {
-				if t, l = f4Probe(tbl, in, base, s); l != 0 {
+				f4LoopAsm(tbl, &c.freqs, &seqs[0], in, &st)
+				if st.ret == 0 {
 					break
 				}
-				if t, l = f4Probe(tbl, in, base, s+1); l != 0 {
-					s++
-					break
+				c.finishFastestSmall(nil, os, in[blockBegin:st.s], nil, seqs[:st.seq+1], st.matched, true, false)
+				if os.overflow {
+					return
 				}
-				s += 2 + (s-nextEmit)>>f4SkipLog
-				if s > sLimit {
-					break outer
-				}
+				blockBegin, st.seq = st.s, 0
+				c.beginSequences(&seqs[0])
+				st.matched = 0
+				st.mode = 1
 			}
+			s, nextEmit, seq, matched = st.s, st.nextEmit, st.seq, st.matched
+		} else {
+		outer:
 			for {
-				// Lazy matching: a longer match at the next position wins
-				// (the byte at s is then a literal, unless the extension backwards
-				// below takes it into the match). s+1 is at most sLimit,
-				// so 12 bytes remain there.
-				if l < f4LazyMax && s < sLimit {
-					if t2, l2 := f4Probe(tbl, in, base, s+1); l2 > l {
+				var t int
+				var l uint32
+				for {
+					if t, l = f4Probe(tbl, in, base, s); l != 0 {
+						break
+					}
+					if t, l = f4Probe(tbl, in, base, s+1); l != 0 {
 						s++
-						t, l = t2, l2
+						break
+					}
+					s += 2 + (s-nextEmit)>>f4SkipLog
+					if s > sLimit {
+						break outer
 					}
 				}
-				for t > 0 && s > nextEmit && l < deflateMaxMatchLen && in[t-1] == in[s-1] {
-					s--
-					t--
-					l++
-				}
-
-				offset := uint32(s - t)
-				offsetSlot := deflateGetOffsetSlot(offset)
-				lits := in[nextEmit:s]
-				for len(lits) >= 4 {
-					litlen[lits[0]]++
-					litlen[lits[1]]++
-					litlen[lits[2]]++
-					litlen[lits[3]]++
-					lits = lits[4:]
-				}
-				for _, b := range lits {
-					litlen[b]++
-				}
-				litlen[deflateFirstLenSym+uint32(deflateLengthSlot[l])]++
-				c.freqs.offset[offsetSlot]++
-				matched += int(l)
-				sq := &seqs[seq]
-				sq.litrunlenAndLength = uint32(s-nextEmit) | l<<seqLengthShift
-				sq.offset = uint16(offset)
-				sq.offsetSlot = uint16(offsetSlot)
-				seq++
-				seqs[seq].litrunlenAndLength = 0
-				begin := s
-				s += int(l)
-				nextEmit = s
-
-				if seq >= fastSeqStoreLength && s < len(in) {
-					c.finishFastestSmall(nil, os, in[blockBegin:s], nil, seqs[:seq+1], matched, true, false)
-					if os.overflow {
-						return
+				for {
+					// Lazy matching: a longer match at the next position wins
+					// (the byte at s is then a literal, unless the extension backwards
+					// below takes it into the match). s+1 is at most sLimit,
+					// so 12 bytes remain there.
+					if l < f4LazyMax && s < sLimit {
+						if t2, l2 := f4Probe(tbl, in, base, s+1); l2 > l {
+							s++
+							t, l = t2, l2
+						}
 					}
-					blockBegin, seq = s, 0
-					c.beginSequences(&seqs[0])
-					matched = 0
-				}
-				if s >= sLimit {
-					break outer
-				}
-				// Insert one of each f4InsertStep positions the match
-				// covers, from its third, then its second-to-last, and look
-				// for a match at s.
-				for i := begin + 2; i < s-8; i += f4InsertStep {
-					f3Insert(tbl, f4Hash(loadLE64(in, i)), base+uint32(i))
-				}
-				x := loadLE64(in, s-2)
-				f3Insert(tbl, f4Hash(x), base+uint32(s-2))
-				if t, l = f4Probe(tbl, in, base, s); l == 0 {
-					s++
-					break
+					for t > 0 && s > nextEmit && l < deflateMaxMatchLen && in[t-1] == in[s-1] {
+						s--
+						t--
+						l++
+					}
+
+					offset := uint32(s - t)
+					offsetSlot := deflateGetOffsetSlot(offset)
+					lits := in[nextEmit:s]
+					for len(lits) >= 4 {
+						litlen[lits[0]]++
+						litlen[lits[1]]++
+						litlen[lits[2]]++
+						litlen[lits[3]]++
+						lits = lits[4:]
+					}
+					for _, b := range lits {
+						litlen[b]++
+					}
+					litlen[deflateFirstLenSym+uint32(deflateLengthSlot[l])]++
+					c.freqs.offset[offsetSlot]++
+					matched += int(l)
+					sq := &seqs[seq]
+					sq.litrunlenAndLength = uint32(s-nextEmit) | l<<seqLengthShift
+					sq.offset = uint16(offset)
+					sq.offsetSlot = uint16(offsetSlot)
+					seq++
+					seqs[seq].litrunlenAndLength = 0
+					begin := s
+					s += int(l)
+					nextEmit = s
+
+					if seq >= fastSeqStoreLength && s < len(in) {
+						c.finishFastestSmall(nil, os, in[blockBegin:s], nil, seqs[:seq+1], matched, true, false)
+						if os.overflow {
+							return
+						}
+						blockBegin, seq = s, 0
+						c.beginSequences(&seqs[0])
+						matched = 0
+					}
+					if s >= sLimit {
+						break outer
+					}
+					// Insert one of each f4InsertStep positions the match
+					// covers, from its third, then its second-to-last, and look
+					// for a match at s.
+					for i := begin + 2; i < s-8; i += f4InsertStep {
+						f3Insert(tbl, f4Hash(loadLE64(in, i)), base+uint32(i))
+					}
+					x := loadLE64(in, s-2)
+					f3Insert(tbl, f4Hash(x), base+uint32(s-2))
+					if t, l = f4Probe(tbl, in, base, s); l == 0 {
+						s++
+						break
+					}
 				}
 			}
 		}

@@ -65,25 +65,27 @@ func TestF2LoopAsmEquiv(t *testing.T) {
 	}
 }
 
-// f3LoopAsm gives the Go loop's output and table, across the sequence
-// store filling up (f2Words, fsWords), long matches (whose positions are
-// inserted in steps), positions with two candidates and the segments of a
-// large input.
+// f3LoopAsm and f4LoopAsm give the Go loops' output and table, across the
+// sequence store filling up (f2Words, fsWords), long matches (whose
+// positions are inserted in steps), positions with two candidates and the
+// segments of a large input.
 func TestF3LoopAsmEquiv(t *testing.T) {
 	ins := append(fsInputs(), jsonLike(5, 300000), fsWords(6, 200000), randData(7, 100000),
 		append(fsWords(8, 70000), jsonLike(9, 70000)...), f2Words(10, 200000), structuredInput(11, 150000),
 		bytes.Repeat([]byte("a long run of the same forty bytes here."), 5000),
 		append(f2Words(12, 66000), bytes.Repeat([]byte{7}, 4000)...))
-	goC, asmC := f2Compressor(t, 3), f2Compressor(t, 3)
-	for i, in := range ins {
-		var want, got []byte
-		withDeflateAsm(false, func() { want = compressAt(t, goC, in) })
-		withDeflateAsm(true, func() { got = compressAt(t, asmC, in) })
-		if !bytes.Equal(got, want) {
-			t.Fatalf("input %d (%d bytes): assembly output differs", i, len(in))
-		}
-		if *goC.pg.f3Tab != *asmC.pg.f3Tab || goC.pg.f2Base != asmC.pg.f2Base {
-			t.Fatalf("input %d (%d bytes): tables differ", i, len(in))
+	for _, level := range []int{3, 4} {
+		goC, asmC := f2Compressor(t, level), f2Compressor(t, level)
+		for i, in := range ins {
+			var want, got []byte
+			withDeflateAsm(false, func() { want = compressAt(t, goC, in) })
+			withDeflateAsm(true, func() { got = compressAt(t, asmC, in) })
+			if !bytes.Equal(got, want) {
+				t.Fatalf("level %d: input %d (%d bytes): assembly output differs", level, i, len(in))
+			}
+			if *goC.pg.f3Tab != *asmC.pg.f3Tab || goC.pg.f2Base != asmC.pg.f2Base {
+				t.Fatalf("level %d: input %d (%d bytes): tables differ", level, i, len(in))
+			}
 		}
 	}
 }
@@ -116,9 +118,9 @@ func TestF5LoopAsmEquiv(t *testing.T) {
 }
 
 // FuzzDeflateSmallLoopAsmEquiv: the searches of the small-input tuning at
-// levels 1 to 6 (fsLoopAsm, f2LoopAsm, f3LoopAsm, f5LoopAsm, f6LoopAsm)
-// give the Go loops' output and tables on the fuzz input, with reused
-// compressors.
+// levels 1 to 6 (fsLoopAsm, f2LoopAsm, f3LoopAsm, f4LoopAsm, f5LoopAsm,
+// f6LoopAsm) give the Go loops' output and tables on the fuzz input, with
+// reused compressors.
 func FuzzDeflateSmallLoopAsmEquiv(f *testing.F) {
 	f.Add([]byte("hello, hello, hello, world, hello, hello"))
 	f.Add(jsonLike(1, 3000))

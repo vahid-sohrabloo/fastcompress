@@ -123,7 +123,8 @@ func decodeViaScratch(prefix, dict, blk []byte, maxBlockSize int, emit func([]by
 // LZ4F_decompress_usingDict over src). dict is the dictionary the frames
 // were compressed with, or nil. Corrupt or truncated input returns an
 // error (io.ErrUnexpectedEOF when src ends within a frame) with dst holding
-// the content decoded so far.
+// the content decoded so far. src and dict must not overlap the spare
+// capacity of dst, which is decoded into.
 //
 // When dst has no spare capacity and the first frame does not declare its
 // content size, the content is decoded in a pooled buffer (up to
@@ -241,18 +242,27 @@ func appendDecompressFrame(dst, src, dict []byte) ([]byte, error) {
 				if info.BlockIndependent {
 					lowPrefix = pos
 				}
-				if cap(dst)-pos >= maxBlockSize {
+				room := cap(dst) - pos
+				if room >= maxBlockSize {
 					n, err := decodeFrameBlock(dst[:cap(dst)], pos, maxBlockSize, lowPrefix, dict, blk)
 					if err != nil {
 						return dst, err
 					}
 					dst = dst[:pos+n]
 				} else {
-					// not enough room for a whole block: as C (dstage_flushOut),
-					// decode into a buffer after a copy of the history, then append
-					n, err := decodeViaScratch(dst[lowPrefix:pos], dict, blk, maxBlockSize, func(b []byte) { dst = append(dst, b...) })
+					n, err := 0, ErrDecompressionFailed
+					if room > 0 && len(src) >= bhSize && binary.LittleEndian.Uint32(src) == 0 {
+						// the frame's last block, usually shorter than
+						// maxBlockSize: decoded in place when it fits the room left
+						n, err = decodeFrameBlock(dst[:cap(dst)], pos, room, lowPrefix, dict, blk)
+					}
 					if err != nil {
-						return dst, err
+						// not enough room for a whole block: as C (dstage_flushOut),
+						// decode into a buffer after a copy of the history, then append
+						n, err = decodeViaScratch(dst[lowPrefix:pos], dict, blk, maxBlockSize, func(b []byte) { dst = append(dst, b...) })
+						if err != nil {
+							return dst, err
+						}
 					}
 					dst = dst[:pos+n]
 				}

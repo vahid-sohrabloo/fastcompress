@@ -21,10 +21,15 @@ var useF2LoopAsm bool
 // likewise.
 var useF3LoopAsm bool
 
+// useF4LoopAsm selects f4LoopAsm for the search of deflateCompressFast4,
+// likewise.
+var useF4LoopAsm bool
+
 func init() {
 	cpu.RegisterAsm("deflate.fsLoop", &useFsLoopAsm, func() bool { return true })
 	cpu.RegisterAsm("deflate.f2Loop", &useF2LoopAsm, func() bool { return true })
 	cpu.RegisterAsm("deflate.f3Loop", &useF3LoopAsm, func() bool { return true })
+	cpu.RegisterAsm("deflate.f4Loop", &useF4LoopAsm, func() bool { return true })
 }
 
 // The layouts compress_fastest_small_amd64.s uses.
@@ -44,6 +49,9 @@ const (
 	_ = uint(f3Order-16) + uint(16-f3Order)
 	_ = uint(f3SkipLog-7) + uint(7-f3SkipLog)
 	_ = uint(f3InsertStep-9) + uint(9-f3InsertStep)
+	_ = uint(f4SkipLog-6) + uint(6-f4SkipLog)
+	_ = uint(f4InsertStep-9) + uint(9-f4InsertStep)
+	_ = uint(f4LazyMax-32) + uint(32-f4LazyMax)
 	_ = uint(fsInputMargin - 13)
 	_ = uint(fsHashMul4-2654435761) + uint(2654435761-fsHashMul4)
 	_ = uint(fsHashMul6-227718039650203) + uint(227718039650203-fsHashMul6)
@@ -74,3 +82,9 @@ func f2LoopAsm(tbl *[1 << f2Order]uint32, freqs *deflateFreqs, seqs *deflateSequ
 //
 //go:noescape
 func f3LoopAsm(tbl *[1 << f3Order][2]uint32, freqs *deflateFreqs, seqs *deflateSequence, in []byte, st *fsLoopState)
+
+// f4LoopAsm runs the search loop of deflateCompressFast4 for one segment
+// (see compress_fast3_amd64.s).
+//
+//go:noescape
+func f4LoopAsm(tbl *[1 << f3Order][2]uint32, freqs *deflateFreqs, seqs *deflateSequence, in []byte, st *fsLoopState)
