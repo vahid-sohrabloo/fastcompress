@@ -26,29 +26,63 @@ env:
   LZ4_TAG: v1.11.1
 
 jobs:
+  # The areas (deflate zstd lz4) the change touches, and the test and
+  # fuzz-coverage groups they select (scripts/ci-groups.sh). A pull request
+  # runs only those; a push (main, tags) runs every group. Docs-only changes
+  # select none: lint, build and fcgzhttp still run.
+  changes:
+    runs-on: ubuntu-latest
+    outputs:
+      areas: ${{ steps.areas.outputs.areas }}
+      matrix: ${{ steps.areas.outputs.matrix }}
+      fuzz: ${{ steps.areas.outputs.fuzz }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          # A pull request checks out its merge commit: HEAD^1 is the base
+          # branch, HEAD^1..HEAD the change.
+          fetch-depth: 2
+      - id: areas
+        env:
+          EVENT: ${{ github.event_name }}
+        run: |
+          if [ "$EVENT" = pull_request ]; then
+            areas=$(git diff --name-only HEAD^1 HEAD | scripts/ci-groups.sh -areas)
+          else
+            areas="deflate zstd lz4"
+          fi
+          echo "areas: ${areas:-none}"
+          {
+            echo "areas=$areas"
+            echo "matrix=$(scripts/ci-groups.sh -matrix "$areas")"
+            echo "fuzz=$(scripts/ci-groups.sh -fuzz "$areas")"
+          } >> "$GITHUB_OUTPUT"
+
   test:
     name: test (${{ matrix.runner }}, ${{ matrix.group }})
+    needs: changes
+    if: needs.changes.outputs.areas != ''
     runs-on: ${{ matrix.runner }}
-    # Every go test has -timeout 60m per package; a job runs two long ones
-    # (default and noasm) plus the setup. packages runs zstd, flate, gzip,
-    # zlib and the rest side by side (-p = cores), so it gets more room.
-    # zstd has groups of its own (measured on 2 cores: TestAsmEquiv about
-    # 55 min, the rest about 25 min per pass).
-    timeout-minutes: ${{ (matrix.group == 'packages' || matrix.group == 'zstd') && 240 || matrix.group == 'zstdasm' && 180 || 150 }}
+    # Every go test has -timeout 60m per package and pass; the groups are
+    # sized to finish in about 45 minutes on ubuntu-latest.
+    timeout-minutes: 150
     strategy:
       fail-fast: false
-      matrix:
-        runner: [ubuntu-latest, ubuntu-24.04-arm]
-        # internal/deflate is split into the partitions of
-        # scripts/deflate-groups.sh (-regex; disjoint, together the whole
-        # package; other is the -skip of the rest): unsplit, its full suite
-        # can exceed the 60m test timeout on a small runner (the ldref cache
-        # is off under CI). zstdasm = zstd's TestAsmEquiv; zstd = the rest of
-        # ./zstd; packages = every other package; short = the 386 and race
-        # -short passes of ./... (X64 only) and the API check.
-        group: [lazy, nopt, rest, equiv, dec, other, zstdasm, zstd, packages, short]
+      # {runner, group} pairs, longest groups first (scripts/ci-groups.sh
+      # -matrix). internal/deflate is split into the partitions of
+      # scripts/deflate-groups.sh (-regex; disjoint, together the whole
+      # package; other is the -skip of the rest): unsplit, its full suite
+      # can exceed the 60m test timeout on a small runner (the ldref cache
+      # is off under CI). ./zstd likewise into zstd1..zstd3
+      # (scripts/ci-groups.sh -regex; zstd3 the -skip) and zstdasm,
+      # zstdasm2 (TestAsmEquiv's assembly modes). flate = the other DEFLATE
+      # packages and the API check; lz4, lz4noasm = ./lz4's two passes;
+      # pkgs = every other package; race-* and short (the 386 and the
+      # remaining race -short passes) run on X64 only.
+      matrix: ${{ fromJSON(needs.changes.outputs.matrix) }}
     env:
       GROUP: ${{ matrix.group }}
+      AREAS: ${{ needs.changes.outputs.areas }}
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-go@v5
@@ -90,65 +124,91 @@ jobs:
       # lz4ref: the lz4 v1.11.1 driver of the lz4 differential tests.
       - name: Build lz4ref
         run: make -C ref/lz4ref
-      # The group's selection: the packages, or ./internal/deflate with the
-      # partition's -run regex (other: -skip of the other partitions). The
-      # noasm pass also runs every Fuzz target's seed corpus with the
-      # assembly compiled out.
+      # The group's selection and passes: the default build, -tags noasm
+      # (which also runs every Fuzz target's seed corpus with the assembly
+      # compiled out) and -race -short. -run/-skip regexes are the
+      # partitions of scripts/deflate-groups.sh and scripts/ci-groups.sh.
       - name: Test
         if: matrix.group != 'short'
         run: |
           timeout=60m
-          if [ "$GROUP" = packages ]; then
-            pkgs=$(go list ./... | grep -Ev '/(internal/deflate|zstd)$')
-            args=($pkgs)
-          elif [ "$GROUP" = zstd ]; then
-            args=(-skip '^TestAsmEquiv$' ./zstd)
-            timeout=120m
-          elif [ "$GROUP" = zstdasm ]; then
-            # The cref suite once per assembly mode (about 55 min on 2
-            # cores). Under noasm it is the cref suite once, which the zstd
-            # group runs already: one pass.
-            go test -timeout 150m -run '^TestAsmEquiv$' ./zstd
-            exit 0
-          else
-            re=$(scripts/deflate-groups.sh -regex "$GROUP")
-            [ -n "$re" ] || { echo "empty regex for $GROUP"; exit 1; }
-            flag=-run
-            [ "$GROUP" = other ] && flag=-skip
-            args=("$flag" "$re" ./internal/deflate)
-          fi
-          go test -timeout "$timeout" "${args[@]}"
-          echo "::group::noasm"
-          go test -timeout "$timeout" -tags noasm "${args[@]}"
-          echo "::endgroup::"
+          passes="default noasm"
+          case $GROUP in
+            lazy|nopt|rest|equiv|dec|other)
+              re=$(scripts/deflate-groups.sh -regex "$GROUP")
+              flag=-run
+              [ "$GROUP" = other ] && flag=-skip
+              args=("$flag" "$re" ./internal/deflate) ;;
+            flate) args=($(scripts/ci-groups.sh -pkgs deflate | grep -vx ./internal/deflate)) ;;
+            pkgs) args=($(scripts/ci-groups.sh -pkgs zstd shared | grep -vx ./zstd)) ;;
+            zstd1|zstd2|zstd3)
+              flag=-run
+              [ "$GROUP" = zstd3 ] && flag=-skip
+              args=("$flag" "$(scripts/ci-groups.sh -regex "$GROUP")" ./zstd) ;;
+            # TestAsmEquiv: the cref suite once per assembly mode. Under
+            # noasm it is the cref suite once, which zstd1..zstd3 run
+            # already: one pass. On arm64 only asm=off and asm=on run.
+            zstdasm) passes=default; args=(-run '^TestAsmEquiv$/^asm=o(ff|n)$' ./zstd) ;;
+            zstdasm2) passes=default; args=(-run '^TestAsmEquiv$/^asm=on,' ./zstd) ;;
+            lz4) passes=default; args=(./lz4) ;;
+            lz4noasm) passes=noasm; args=(./lz4) ;;
+            race-deflate) passes=race; args=($(scripts/ci-groups.sh -pkgs deflate)) ;;
+            # zstd skips TestAsmEquiv under -race.
+            race-zstd1) passes=race; args=(-run "$(scripts/ci-groups.sh -regex zstd1)" ./zstd) ;;
+            race-zstd2) passes=race; args=(-skip "$(scripts/ci-groups.sh -regex zstd1)" ./zstd) ;;
+            *) echo "unknown group $GROUP"; exit 1 ;;
+          esac
+          [ -n "${args[*]}" ] || { echo "empty selection for $GROUP"; exit 1; }
+          for p in $passes; do
+            echo "=== pass: $p"
+            case $p in
+              default) go test -timeout "$timeout" "${args[@]}" ;;
+              noasm) go test -timeout "$timeout" -tags noasm "${args[@]}" ;;
+              # The race runtime needs cgo on linux/amd64. The library
+              # itself has no cgo; this is test tooling only.
+              race) CGO_ENABLED=1 go test -timeout "$timeout" -race -short "${args[@]}" ;;
+            esac
+          done
+      # The packages of the selected areas (all on a push).
       - name: Test (386, short)
-        if: matrix.group == 'short' && runner.arch == 'X64'
+        if: matrix.group == 'short'
         env:
           GOARCH: "386"
-        run: go test -timeout 60m -short ./...
+        run: go test -timeout 60m -short $(scripts/ci-groups.sh -pkgs shared $AREAS)
       - name: Test (race)
-        if: matrix.group == 'short' && runner.arch == 'X64'
+        if: matrix.group == 'short'
         # The race runtime needs cgo on linux/amd64. The library itself has no
         # cgo; this is test tooling only.
         # The DEFLATE packages run no goroutines outside their concurrency
         # tests, so their heavy differential/exhaustive tests skip or shrink
         # under -race (raceEnabled) and run in full in the steps above.
-        # Measured -race -short on the GitHub runner: internal/deflate 1163 s,
-        # lz4 647 s, zlib 179 s, gzip 121 s, others under 100 s; zstd (which
-        # skips TestAsmEquiv under -race) about 30 min on a loaded laptop.
-        # -timeout is per package.
+        # Measured -race -short on the GitHub runner: internal/deflate 1926 s,
+        # zstd 2653 s, lz4 466 s, zlib 206 s, gzip 159 s, others under 125 s.
+        # -timeout is per package. The DEFLATE packages (race-deflate) and
+        # ./zstd (race-zstd1, race-zstd2) have groups of their own.
         env:
           CGO_ENABLED: "1"
-        run: go test -timeout 60m -race -short ./...
+        run: |
+          pkgs=$(scripts/ci-groups.sh -pkgs shared $(echo " $AREAS " | sed 's/ deflate / /') | grep -vx ./zstd)
+          go test -timeout 60m -race -short $pkgs
       - name: API check (full)
-        if: matrix.group == 'short'
+        if: matrix.group == 'flate'
         run: scripts/apicheck.sh
 
   fuzz-coverage:
-    # Its own job: about 40 minutes of zstd coverage, a few of DEFLATE
-    # coverage and about 15 of fuzzing, run in parallel with test.
+    # One job per selected area, run in parallel with test (measured on the
+    # GitHub runner: fuzzing 73 targets 27 min, the zstd coverage gate 19,
+    # the DEFLATE one 7). deflate: its packages' targets and the DEFLATE
+    # gate; zstd: its packages' targets and the decoder gate; lz4: lz4's and
+    # the shared packages' targets.
+    name: fuzz-coverage (${{ matrix.area }})
+    needs: changes
+    if: needs.changes.outputs.areas != ''
     runs-on: ubuntu-latest
     timeout-minutes: 120
+    strategy:
+      fail-fast: false
+      matrix: ${{ fromJSON(needs.changes.outputs.fuzz) }}
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-go@v5
@@ -185,7 +245,12 @@ jobs:
       - name: Build lz4ref
         run: make -C ref/lz4ref
       - name: Fuzz (20s per target)
-        run: scripts/fuzz.sh -t 20s
+        env:
+          AREA: ${{ matrix.area }}
+        run: |
+          sel=$AREA
+          [ "$AREA" = lz4 ] && sel="lz4 shared"
+          scripts/fuzz.sh -t 20s $(scripts/ci-groups.sh -pkgs $sel | sed 's/^/-p /')
       - name: Collect failing inputs
         if: failure() || cancelled()
         run: |
@@ -195,10 +260,11 @@ jobs:
         if: failure() || cancelled()
         uses: actions/upload-artifact@v4
         with:
-          name: fuzz-findings
+          name: fuzz-findings-${{ matrix.area }}
           path: fuzz-findings
           if-no-files-found: ignore
       - name: Coverage gate (decoder files, 95% of statements)
+        if: matrix.area == 'zstd'
         run: |
           # -short: the full zstd suite under coverage runs over 90 minutes.
           go test -short -timeout 60m -coverprofile=cover.out ./zstd ./internal/huf ./internal/fse
@@ -227,6 +293,7 @@ jobs:
               exit bad
             }' cover.out
       - name: Coverage gate (DEFLATE core files, 95% of statements)
+        if: matrix.area == 'deflate'
         run: |
           # Decoder: decompress*, decode_table*, static_codes; compressor core:
           # compress*, huffman, *matchfinder* (internal/deflate).
@@ -279,6 +346,9 @@ jobs:
         run: go vet ./...
       - name: Decoder safety check
         run: scripts/decodercheck.sh
+      # Every ./zstd test in exactly one zstd group; the named ones exist.
+      - name: zstd test groups
+        run: scripts/ci-groups.sh -check
 
   # fcgzhttp is a nested module with its own version tags, so ./... from
   # the root skips it. No go.sum is checked in: with the replace directive
