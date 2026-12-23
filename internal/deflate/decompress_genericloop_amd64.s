@@ -15,9 +15,10 @@
 // after an item's refill, up to 3 literals from the main table (at most
 // LITLEN_TABLEBITS = 11 bits each, 33 <= CONSUMABLE_NBITS = 56) are decoded
 // with that one refill. The Go loop refills before each of them, but those
-// refills would be branchless (8 bytes left: in_next only moves at a
-// refill) and only add bits that are already in bitbuf or not needed yet;
-// they add no overread bytes and cannot fail. The output, the bit position
+// refills only add bits that are already in bitbuf or not needed yet: the
+// second is branchless, and the third, byte-wise when the second left
+// fewer than 8 bytes, reads at most 2 of the 6 or more real bytes left.
+// They add no overread bytes and cannot fail. The output, the bit position
 // and every result are the same.
 
 #include "textflag.h"
