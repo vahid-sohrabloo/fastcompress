@@ -38,6 +38,9 @@ type greedyState struct {
 	// Not in C: the table of deflateCompressFast3 and deflateCompressFast4
 	// (whose base is f2Base).
 	f3Tab *[1 << f3Order][2]uint32
+	// Not in C: the tables of deflateCompressFast5 (whose base is f2Base).
+	f5Short *[1 << f5Order]uint32
+	f5Long  *[1 << f5Order][2]uint32
 }
 
 // greedyLoopState is the state greedyLoopAsm reads and updates (the locals

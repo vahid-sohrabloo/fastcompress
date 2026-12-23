@@ -1,7 +1,8 @@
 // Not a port: the opt-in small-input tuning (SetSmallInputTuning), for
 // workloads of many small payloads (a few KiB of JSON per call). With it on,
-// levels 1..4 compress an input of at most smallInputMax (64 KiB) bytes, and
-// level 1 most larger ones, differently from libdeflate:
+// levels 1..6 compress most inputs without history, and levels 1..4 inputs
+// with history of at most smallInputMax (64 KiB) bytes, differently from
+// libdeflate:
 //
 //   - Level 1, on an input compressed without history (Compress, or the
 //     first CompressChunk of a stream without a dictionary) and without
@@ -19,6 +20,9 @@
 //     below.
 //   - Level 4 likewise (compress_fast4.go, with the 512 KiB table of
 //     level 3).
+//   - Levels 5 and 6 likewise (compress_fast5.go, with a 256 KiB and a
+//     512 KiB table). With history (or SkipSafe) they use libdeflate's lazy
+//     search unchanged.
 //   - Smaller hash tables. libdeflate sizes its matchfinder hash tables for
 //     any input (level 1: 1 << 15 buckets, 128 KiB; levels 2..4: 1 << 15 +
 //     1 << 16 heads, 192 KiB) and every call empties them all, which on a
@@ -45,8 +49,8 @@
 // libdeflate's size at the same level (smaller at level 3 on the JSON
 // corpus of the benchmarks up to 16 KiB, the same at 16-64 KiB); for the
 // searches of their own see their files, for level 1 above.
-// Larger inputs with history at levels 2..4, levels 0 and 5..12 and
-// HuffmanOnly are unaffected. A larger input at level 1 takes the same search (with a hash
+// Larger inputs with history at levels 2..4, inputs with history at levels
+// 5 and 6, levels 0 and 7..12 and HuffmanOnly are unaffected. A larger input at level 1 takes the same search (with a hash
 // of 6 bytes), with 9-14% more output on JSON than without the tuning; with history, with
 // SetSkipIncompressible or as the first of several chunks it is compressed
 // as without the tuning.
@@ -96,7 +100,7 @@ var (
 )
 
 // SetSmallInputTuning turns the small-input tuning on or off (it is off in
-// a new Compressor). With it on, levels 1 to 4 compress inputs faster, as
+// a new Compressor). With it on, levels 1 to 6 compress inputs faster, as
 // described above; the output then differs from libdeflate's. Other inputs and levels
 // are unaffected.
 // At level 1 the first call with on allocates the 64 KiB table of the
@@ -111,8 +115,9 @@ func (c *Compressor) SetSmallInputTuning(on bool) {
 	}
 }
 
-// allocFast2 allocates the table of compress_fast2.go at level 2, or of
-// compress_fast3.go and compress_fast4.go at levels 3 and 4, once.
+// allocFast2 allocates the table of compress_fast2.go at level 2, of
+// compress_fast3.go and compress_fast4.go at levels 3 and 4, or the tables
+// of compress_fast5.go at levels 5 and 6, once.
 func (c *Compressor) allocFast2() {
 	if c.compressionLevel == 2 && c.pg.f2Tab == nil {
 		c.pg.f2Tab = new([1 << f2Order]uint32)
@@ -120,6 +125,11 @@ func (c *Compressor) allocFast2() {
 	}
 	if (c.compressionLevel == 3 || c.compressionLevel == 4) && c.pg.f3Tab == nil {
 		c.pg.f3Tab = new([1 << f3Order][2]uint32)
+		c.pg.f2Base = fsBaseMin
+	}
+	if (c.compressionLevel == 5 || c.compressionLevel == 6) && c.pg.f5Long == nil {
+		c.pg.f5Short = new([1 << f5Order]uint32)
+		c.pg.f5Long = new([1 << f5Order][2]uint32)
 		c.pg.f2Base = fsBaseMin
 	}
 }
