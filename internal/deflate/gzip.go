@@ -43,8 +43,8 @@ const (
 // Compress, then the CRC-32 and the size of src modulo 2^32) and returns the
 // compressed size, or 0 if dst is too small (dst bytes may have been written
 // even then). The output is byte-identical to libdeflate's. A buffer of
-// GzipCompressBound(len(src)) bytes is always large enough. CompressGzip does
-// not allocate.
+// GzipCompressBound(len(src)) bytes is always large enough. CompressGzip
+// allocates only as Compress does.
 // port of libdeflate_gzip_compress
 func (c *Compressor) CompressGzip(dst, src []byte) int {
 	if len(dst) <= gzipMinOverhead {

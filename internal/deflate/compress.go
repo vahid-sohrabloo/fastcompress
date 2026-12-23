@@ -255,7 +255,10 @@ func (c *Compressor) Level() int {
 // SetSkipIncompressible, SetSmallInputTuning, SetHuffmanTable or
 // SetAdaptiveHuffman is on, see incompressible.go, small_input.go and
 // huffman_table.go). A buffer of CompressBound(len(src)) bytes is always
-// large enough. dst must not overlap src. Compress does not allocate.
+// large enough. dst must not overlap src. Compress does not allocate,
+// except once: at levels 5..9 on amd64 the first call with more than 2560
+// bytes of input allocates the 448 KiB matchfinder of hc_rows.go, which the
+// Compressor keeps.
 // port of libdeflate_deflate_compress
 func (c *Compressor) Compress(dst, src []byte) int {
 	// For extremely short inputs, or for compression level 0, just output

@@ -32,6 +32,12 @@ type greedyState struct {
 	runB3, runB4 uint
 	runClean     bool
 
+	// Not in C (hc_rows.go): the matchfinder with rows of links of the
+	// lazy compressors (allocated by the first run that uses it), and
+	// whether the last run used it instead of hcMf.
+	rowMf *hcRowMatchfinder
+	rows  bool
+
 	// Not in C: the table of deflateCompressFast2 and its base.
 	f2Tab  *[1 << f2Order]uint32
 	f2Base uint32

@@ -220,7 +220,9 @@ func (c *Compressor) SmallInputTuning() bool { return c.c.SmallInputTuning() }
 // is too small it returns 0 and ErrShortBuffer; a dst of
 // CompressBound(len(src)) bytes is always large enough. Bytes of dst past
 // the returned size (all of dst on error) may have been overwritten. dst
-// must not overlap src. Compress does not allocate.
+// must not overlap src. Compress does not allocate,
+// except once at levels 5..9 on amd64 (see "Memory and reuse" in package
+// flate).
 func (c *Compressor) Compress(dst, src []byte) (n int, err error) {
 	n = c.c.Compress(dst, src)
 	if n == 0 {

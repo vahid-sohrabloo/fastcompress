@@ -65,7 +65,8 @@
 //     with SetMaxOutput).
 //   - Compress, AppendCompress (given enough capacity), Decompress,
 //     DecompressEx and AppendDecompress (given enough capacity) do not
-//     allocate.
+//     allocate (except one first compression at levels 5..9 on amd64, see
+//     "Memory and reuse").
 //
 // # When to use this package
 //
@@ -182,6 +183,12 @@
 //	levels 2..9              656 KiB
 //	levels 10..12            8.6 MiB
 //	Decompressor              13 KiB
+//
+// At levels 5..9 the amd64 build adds 448 KiB the first time the
+// Compressor compresses more than 2560 bytes in one call (a Writer: when its
+// first block, history included, exceeds that): the hash chains as rows of
+// links, kept for later calls. That one call allocates; the others do not.
+// Smaller inputs, other levels and the other architectures do not use it.
 //
 // SetSkipIncompressibleMode(SkipSafe) adds about 165 KiB to a Compressor
 // (Writer) the first time it is turned on (compressing still never
