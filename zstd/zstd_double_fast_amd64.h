@@ -48,7 +48,7 @@
 
 outer:
 	MOVQ $1, STEP
-	MOVL prefixLowestIndex+72(FP), R10 // reloaded here, as the helpers clobber it
+	MOVL prefixLowestIndex+72(FP), R10 // reloaded here: the helper calls use R10 for an argument
 	LEAQ 256(R8), AX
 	MOVQ AX, NEXTSTEP       // nextStep = ip + kStepIncr
 	LEAQ 1(R8), R9          // ip1
