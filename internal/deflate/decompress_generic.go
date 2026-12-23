@@ -726,6 +726,21 @@ func (d *Decompressor) decompressDefault(in, out []byte, wantIn, wantOut bool) (
 			dst = outNext
 			outNext += int(length)
 
+			// Not in C: a word-at-a-time copy, as in the fast loop, when
+			// the offset is at least a word and the overrun (at most 7
+			// bytes past out_next) still fits in out.
+			if offset >= wordBytes && outEnd-outNext >= wordBytes-1 {
+				for {
+					binary.LittleEndian.PutUint64(out[dst:], binary.LittleEndian.Uint64(out[src:]))
+					src += wordBytes
+					dst += wordBytes
+					if dst >= outNext {
+						break
+					}
+				}
+				continue
+			}
+
 			// STATIC_ASSERT(DEFLATE_MIN_MATCH_LEN == 3)
 			out[dst] = out[src]
 			dst++

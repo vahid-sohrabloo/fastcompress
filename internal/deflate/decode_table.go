@@ -281,9 +281,25 @@ func buildDecodeTable(decodeTable []uint32, lens []uint8, numSyms uint32,
 
 	// Count how many codewords have each length, including 0. (lenCounts
 	// is zeroed by its declaration; C zeroes [0, maxCodewordLen].)
+	//
+	// Not in C: the two halves of lens are counted, and then sorted below,
+	// in the same loop with separate counters (lenCounts1 counts the first
+	// half), so that the two halves' chains of counter increments, which
+	// go through memory, overlap. The table is the same.
+	var lenCounts1, offsets2 [deflateMaxCodewordLen + 1]uint32
 	lens = lens[:numSyms]
-	for _, l := range lens {
-		lenCounts[l]++
+	half := numSyms / 2
+	lo := lens[:half]
+	hi := lens[half:][:len(lo)]
+	for i := range lo {
+		lenCounts1[lo[i]]++
+		lenCounts[hi[i]]++
+	}
+	if numSyms&1 != 0 {
+		lenCounts[lens[numSyms-1]]++
+	}
+	for i := range lenCounts {
+		lenCounts[i] += lenCounts1[i]
 	}
 
 	// Determine the actual maximum codeword length that was used, and
@@ -310,16 +326,28 @@ func buildDecodeTable(decodeTable []uint32, lens []uint8, numSyms uint32,
 	}
 	codespaceUsed = (codespaceUsed << 1) + lenCounts[ln]
 
-	for s, l := range lens {
-		// The mask is the identity: every length is at most
+	// The second half starts after the first half's symbols of each
+	// length.
+	for i := range offsets {
+		offsets2[i] = offsets[i] + lenCounts1[i]
+	}
+	for i := range lo {
+		// The masks are the identity: every length is at most
 		// deflateMaxCodewordLen, or the count loop above has panicked.
-		// It only lets the compiler drop the bounds check on offsets.
-		l &= deflateMaxCodewordLen
-		sortedSyms[offsets[l]] = uint16(s)
+		// They only let the compiler drop the bounds checks on offsets.
+		l := lo[i] & deflateMaxCodewordLen
+		sortedSyms[offsets[l]] = uint16(i)
 		offsets[l]++
+		l = hi[i] & deflateMaxCodewordLen
+		sortedSyms[offsets2[l]] = uint16(int(half) + i)
+		offsets2[l]++
+	}
+	if numSyms&1 != 0 {
+		l := lens[numSyms-1] & deflateMaxCodewordLen
+		sortedSyms[offsets2[l]] = uint16(numSyms - 1)
 	}
 
-	si := offsets[0] // skip unused symbols (C: sorted_syms += offsets[0])
+	si := lenCounts[0] // skip unused symbols (C: sorted_syms += offsets[0])
 
 	// lens is done being used; decodeTable may be written from here on.
 
@@ -362,7 +390,12 @@ func buildDecodeTable(decodeTable []uint32, lens []uint8, numSyms uint32,
 	// each time len grows the table size is doubled by copying the first
 	// half to the second. Copied entries that are not initialized yet will
 	// be initialized later, since the code is complete.
-	codeword = 0
+	//
+	// Not in C: the loop counts the codeword in canonical (not
+	// bit-reversed) order in canon, and bit-reverses it for each store, so
+	// that the step to the next codeword is an increment instead of C's
+	// dependent bsr32 chain. The codewords, and so the table, are the same.
+	canon := uint32(0) // codeword in canonical order
 	ln = 1
 	for {
 		count = lenCounts[ln]
@@ -376,10 +409,11 @@ func buildDecodeTable(decodeTable []uint32, lens []uint8, numSyms uint32,
 		// Process all 'count' codewords with length 'len' bits.
 		for {
 			// Fill the first entry for the current codeword.
+			codeword = uint32(bits.Reverse16(uint16(canon))) >> ((16 - ln) & 15)
 			decodeTable[codeword] = makeDecodeTableEntry(decodeResults, uint32(sortedSyms[si]), ln)
 			si++
 
-			if codeword == curTableEnd-1 {
+			if canon == curTableEnd-1 {
 				// Last codeword (all 1's).
 				for ; ln < tableBits; ln++ {
 					copy(decodeTable[curTableEnd:2*curTableEnd], decodeTable[:curTableEnd])
@@ -387,22 +421,21 @@ func buildDecodeTable(decodeTable []uint32, lens []uint8, numSyms uint32,
 				}
 				return true
 			}
-			// Advance to the lexicographically next codeword: increment
-			// the bit-reversed codeword (set its highest-order 0 bit,
-			// clear the 1 bits above it; C: bsr32 of the flipped
-			// codeword), then append 0's (a no-op when bit-reversed).
-			bit := uint32(1) << (bits.Len32(codeword^(curTableEnd-1)) - 1)
-			codeword &= bit - 1
-			codeword |= bit
+			// Advance to the lexicographically next codeword (C: set
+			// the highest-order 0 bit of the bit-reversed codeword and
+			// clear the 1 bits above it).
+			canon++
 			count--
 			if count == 0 {
 				break
 			}
 		}
 
-		// Advance to the next codeword length.
+		// Advance to the next codeword length, appending a 0 to the
+		// codeword (a no-op when bit-reversed).
 		for {
 			ln++
+			canon <<= 1
 			if ln <= tableBits {
 				copy(decodeTable[curTableEnd:2*curTableEnd], decodeTable[:curTableEnd])
 				curTableEnd <<= 1
@@ -415,6 +448,7 @@ func buildDecodeTable(decodeTable []uint32, lens []uint8, numSyms uint32,
 	}
 
 	// Process codewords with len > tableBits. These require subtables.
+	codeword = uint32(bits.Reverse16(uint16(canon))) >> ((16 - ln) & 15)
 	curTableEnd = 1 << tableBits
 	subtablePrefix = ^uint32(0) // C: -1
 	subtableStart = 0
