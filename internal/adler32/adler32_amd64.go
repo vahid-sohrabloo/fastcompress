@@ -8,7 +8,7 @@ import "github.com/vahid-sohrabloo/fastcompress/internal/cpu"
 var useAVX2 bool
 
 func init() {
-	cpu.RegisterAsm("adler32avx2", &useAVX2, func() bool { return cpu.X86.HasAVX2 })
+	cpu.RegisterAsm("adler32.avx2", &useAVX2, func() bool { return cpu.X86.HasAVX2 })
 }
 
 // avx2MinLen is the shortest input given to updateAVX2; below it the Go
