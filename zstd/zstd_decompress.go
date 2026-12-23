@@ -664,6 +664,11 @@ type dBlockState struct {
 	llTptr, mlTptr, ofTptr              []seqSymbol
 	hufPtr                              *huf.DTable
 	litEntropy, fseEntropy, ddictIsCold bool
+	// The tables saved: only those a later block can read, d's own table
+	// with its entropy flag set (a repeat mode reads it through the
+	// pointer). Any other table of d is rebuilt before it is read, so its
+	// content after a failed block does not matter.
+	huf, ll, of, ml bool
 }
 
 // saveBlockState saves the block state in d.blockSnap (made once).
@@ -672,8 +677,23 @@ func (d *dctx) saveBlockState() {
 		d.blockSnap = new(dBlockState)
 	}
 	b := d.blockSnap
-	b.entropy.llTable, b.entropy.ofTable, b.entropy.mlTable = d.entropy.llTable, d.entropy.ofTable, d.entropy.mlTable
-	b.entropy.hufTable, b.entropy.rep = d.entropy.hufTable, d.entropy.rep
+	b.huf = d.litEntropy && d.hufPtr == &d.entropy.hufTable
+	b.ll = d.fseEntropy && sameTable(d.llTptr, d.entropy.llTable[:])
+	b.of = d.fseEntropy && sameTable(d.ofTptr, d.entropy.ofTable[:])
+	b.ml = d.fseEntropy && sameTable(d.mlTptr, d.entropy.mlTable[:])
+	if b.huf {
+		b.entropy.hufTable = d.entropy.hufTable
+	}
+	if b.ll {
+		b.entropy.llTable = d.entropy.llTable
+	}
+	if b.of {
+		b.entropy.ofTable = d.entropy.ofTable
+	}
+	if b.ml {
+		b.entropy.mlTable = d.entropy.mlTable
+	}
+	b.entropy.rep = d.entropy.rep
 	b.llTptr, b.mlTptr, b.ofTptr, b.hufPtr = d.llTptr, d.mlTptr, d.ofTptr, d.hufPtr
 	b.litEntropy, b.fseEntropy, b.ddictIsCold = d.litEntropy, d.fseEntropy, d.ddictIsCold
 }
@@ -681,10 +701,26 @@ func (d *dctx) saveBlockState() {
 // restoreBlockState restores what saveBlockState saved.
 func (d *dctx) restoreBlockState() {
 	b := d.blockSnap
-	d.entropy.llTable, d.entropy.ofTable, d.entropy.mlTable = b.entropy.llTable, b.entropy.ofTable, b.entropy.mlTable
-	d.entropy.hufTable, d.entropy.rep = b.entropy.hufTable, b.entropy.rep
+	if b.huf {
+		d.entropy.hufTable = b.entropy.hufTable
+	}
+	if b.ll {
+		d.entropy.llTable = b.entropy.llTable
+	}
+	if b.of {
+		d.entropy.ofTable = b.entropy.ofTable
+	}
+	if b.ml {
+		d.entropy.mlTable = b.entropy.mlTable
+	}
+	d.entropy.rep = b.entropy.rep
 	d.llTptr, d.mlTptr, d.ofTptr, d.hufPtr = b.llTptr, b.mlTptr, b.ofTptr, b.hufPtr
 	d.litEntropy, d.fseEntropy, d.ddictIsCold = b.litEntropy, b.fseEntropy, b.ddictIsCold
+}
+
+// sameTable reports whether a starts where b does.
+func sameTable(a, b []seqSymbol) bool {
+	return len(a) > 0 && len(b) > 0 && &a[0] == &b[0]
 }
 
 // memBudget is a byte budget that concurrent decodes share (no C
