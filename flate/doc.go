@@ -144,7 +144,7 @@
 // flush's sequence writer, the match finder's table init and rebase, and,
 // for the near-optimal levels 10..12, the binary-tree match finding loop
 // and the backward min-cost-path pass. With SetSmallInputTuning it also
-// replaces the searches of levels 1 to 3 (those of levels 4 to 6 are Go). The rest of levels 10..12 and
+// replaces the searches of levels 1 to 4 (those of levels 5 and 6 are Go). The rest of levels 10..12 and
 // Adler-32 are Go only.
 //
 // On arm64, under the same tags, assembly runs the decoder's fast loop, the

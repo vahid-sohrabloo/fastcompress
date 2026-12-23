@@ -1,19 +1,20 @@
 //go:build amd64 && !appengine && !noasm && !purego && gc
 
-// The search loop of deflateCompressFast3 (compress_fast3.go) in assembly:
-// the labeled loop "outer" of one segment, statement for statement, with
-// f3Hash, f3Insert, fsValid, f3Len and deflateGetOffsetSlot written in. The
-// three places that try both entries of a bucket (at s, at s+1 and after a
-// match) are one subroutine, f3Probe: where the Go code breaks at the first
-// entry that matches and then tries the second, and where it tries the
-// second alone, the result is the longer match of those that match, the
-// first on a tie. Not a port.
+// The search loops of deflateCompressFast3 (compress_fast3.go) and
+// deflateCompressFast4 (compress_fast4.go) in assembly: the labeled loop
+// "outer" of one segment, statement for statement, with f3Hash or f4Hash,
+// f3Insert, fsValid, f3Len and deflateGetOffsetSlot written in (the body
+// is compress_fast3_loop_amd64.h). The places that try both entries of a
+// bucket are one subroutine, f3Probe: where the level 3 Go code breaks at
+// the first entry that matches and then tries the second, and where it
+// tries the second alone, the result is the longer match of those that
+// match, the first on a tie (as f4Probe). Not a port.
 //
-// Preemption: f3LoopAsm is NOSPLIT assembly; it returns at the end of a
-// segment (at most fsSegmentLength + minBlockLength positions) or when the
-// sequence store is full.
+// Preemption: f3LoopAsm and f4LoopAsm are NOSPLIT assembly; they return at
+// the end of a segment (at most fsSegmentLength + minBlockLength
+// positions) or when the sequence store is full.
 //
-// Register use (f3LoopAsm and its subroutines):
+// Register use (f3LoopAsm, f4LoopAsm and their subroutines):
 //   DI  tbl                    R9  freqs
 //   BX  &in[s]                 R8  &in[nextEmit]
 //   R10 &seqs[seq]             R12 &in[0]
@@ -21,7 +22,8 @@
 //   SI  l (match)              DX  &in[t]
 //   AX, CX, R11, R15 scratch
 // Locals: slimit-8(SP) = &in[sLimit], seqend-16(SP) = &seqs[fastSeqStoreLength],
-// begin-24(SP) = &in[begin], the start of the last match.
+// begin-24(SP) = &in[begin], the start of the last match; f4LoopAsm:
+// lazyt-32(SP), lazyl-40(SP) (see compress_fast3_loop_amd64.h).
 
 #include "textflag.h"
 
@@ -39,13 +41,19 @@
 #define FREQ_LEN 1028
 #define FREQ_OFF 1152
 
-// The multiplier of f3Hash.
+// The multiplier of f3Hash and f4Hash.
 DATA f3mul<>+0(SB)/8, $227718039650203
 GLOBL f3mul<>(SB), RODATA|NOPTR, $8
 
 // F3HASH: r = f3Hash(r).
 #define F3HASH(r) \
 	SHLQ  $16, r; \
+	IMULQ f3mul<>(SB), r; \
+	SHRQ  $48, r
+
+// F4HASH: r = f4Hash(r).
+#define F4HASH(r) \
+	SHLQ  $24, r; \
 	IMULQ f3mul<>(SB), r; \
 	SHRQ  $48, r
 
@@ -126,17 +134,15 @@ extd0:
 done:
 	RET
 
-// f3Probe: looks up the bucket of the 6 bytes at p (BX = &in[p]), makes p
-// its newest entry, and returns the longer match of its two former
-// entries: R15 = its length (0: neither matches 4 bytes within the
-// window), DX = &in[t]. Clobbers AX, CX, R11, SI.
+// f3Probe: looks up bucket AX (f3Hash or f4Hash of the bytes at p, BX =
+// &in[p]), makes p its newest entry, and returns the longer match of its
+// two former entries: R15 = its length (0: neither matches 4 bytes within
+// the window), DX = &in[t]. Clobbers AX, CX, R11, SI.
 //
-// BOUNDS: p + 12 <= len(in). Reads the 8 bytes at p and, for an entry t
-// with fsValid(p, t) (so t < p), the 4 bytes at t; then as f3Len. tbl:
-// the bucket f3Hash(...) < 2^16 (8 bytes, read and written).
+// BOUNDS: p + 12 <= len(in), AX < 2^16. Reads, for an entry t with
+// fsValid(p, t) (so t < p), the 4 bytes at p and t; then as f3Len. tbl:
+// the bucket AX (8 bytes, read and written).
 TEXT f3Probe<>(SB), NOSPLIT, $0-0
-	MOVQ (BX), AX
-	F3HASH(AX)
 	MOVQ BX, CX
 	SUBQ R12, CX              // p
 	MOVL (DI)(AX*8), DX       // b[0]
@@ -202,176 +208,30 @@ out:
 // * The read-only tables deflateLengthSlot[4..258], deflateOffsetSlot[0..255].
 // * st (read, written) and the 24-byte frame.
 TEXT ·f3LoopAsm(SB), NOSPLIT, $24-56
-	MOVQ tbl+0(FP), DI
-	MOVQ freqs+8(FP), R9
-	MOVQ seqs+16(FP), R10
-	MOVQ in_base+24(FP), R12
-	MOVQ in_len+32(FP), R14
-	ADDQ R12, R14
-	MOVQ st+48(FP), AX
-	MOVQ ST_S(AX), BX
-	ADDQ R12, BX
-	MOVQ ST_EMIT(AX), R8
-	ADDQ R12, R8
-	MOVQ ST_SEQ(AX), CX
-	LEAQ (R10)(CX*8), R10
-	MOVQ seqs+16(FP), CX
-	ADDQ $(8192*8), CX
-	MOVQ CX, seqend-16(SP)
-	MOVQ ST_SLIMIT(AX), CX
-	ADDQ R12, CX
-	MOVQ CX, slimit-8(SP)
-	MOVL ST_BASE(AX), R13
-	MOVQ ST_BEGIN(AX), CX
-	ADDQ R12, CX
-	MOVQ CX, begin-24(SP)
-	CMPQ ST_MODE(AX), $0
-	JNE  aftermatch
+#define F3LHASH(r) F3HASH(r)
+#define F3LSKIPLOG 7
+// F3LPROBE: f3Probe at s (BX), in the bucket F3LHASH gives.
+#define F3LPROBE MOVQ (BX), AX; F3LHASH(AX); CALL f3Probe<>(SB)
+#include "compress_fast3_loop_amd64.h"
+#undef F3LHASH
+#undef F3LSKIPLOG
 
-search:
-	// The probes at s and at s+1.
-	CALL  f3Probe<>(SB)
-	TESTL R15, R15
-	JNZ   match
-	INCQ  BX
-	CALL  f3Probe<>(SB)
-	TESTL R15, R15
-	JNZ   match               // s = s1
-	DECQ  BX
-	// s += 2 + (s-nextEmit)>>f3SkipLog
-	MOVQ BX, AX
-	SUBQ R8, AX
-	SHRQ $7, AX
-	LEAQ 2(BX)(AX*1), BX
-	CMPQ BX, slimit-8(SP)
-	JHI  segdone              // s > sLimit
-	JMP  search
-
-match:
-	MOVL R15, SI              // l
-
-back:
-	// Backwards over the literals not output yet.
-	CMPQ    DX, R12
-	JEQ     backdone          // t == 0
-	CMPQ    BX, R8
-	JLS     backdone          // s <= nextEmit
-	CMPL    SI, $258
-	JAE     backdone
-	MOVBLZX -1(DX), AX
-	CMPB    AX, -1(BX)
-	JNE     backdone
-	DECQ    DX
-	DECQ    BX
-	INCL    SI
-	JMP     back
-
-backdone:
-	// The sequence: literal run s - nextEmit, length l, offset s - t.
-	MOVQ BX, AX
-	SUBQ DX, AX               // offset
-	MOVQ BX, R11
-	SUBQ R8, R11              // literal run
-	MOVL SI, R15
-	SHLL $23, R15
-	ORL  R11, R15
-	MOVL R15, (R10)
-	MOVW AX, 4(R10)
-	// deflateGetOffsetSlot(offset)
-	MOVL    $256, CX
-	SUBL    AX, CX
-	SHRL    $29, CX           // n
-	LEAL    -1(AX), R15
-	SHRL    CX, R15
-	LEAQ    ·deflateOffsetSlot(SB), R11
-	MOVBLZX (R11)(R15*1), R15
-	LEAL    (R15)(CX*2), R15  // offsetSlot
-	MOVW    R15, 6(R10)
-	ADDQ    $8, R10
-	MOVL    $0, (R10)         // seqs[seq].litrunlenAndLength = 0
-	MOVQ    st+48(FP), AX
-	ADDQ    SI, ST_MATCHED(AX)
-	INCL    FREQ_OFF(R9)(R15*4)
-	LEAQ    ·deflateLengthSlot(SB), R11
-	MOVBLZX (R11)(SI*1), R11
-	INCL    FREQ_LEN(R9)(R11*4)
-
-litloop:
-	// The literals [nextEmit, s).
-	CMPQ    R8, BX
-	JAE     litdone
-	MOVBLZX (R8), AX
-	INCL    (R9)(AX*4)
-	INCQ    R8
-	JMP     litloop
-
-litdone:
-	MOVQ BX, begin-24(SP)     // begin = s
-	ADDQ SI, BX               // s += l
-	MOVQ BX, R8               // nextEmit = s
-	CMPQ R10, seqend-16(SP)
-	JB   aftermatch
-	CMPQ BX, R14
-	JB   storefull            // seq >= fastSeqStoreLength && s < len(in)
-
-aftermatch:
-	CMPQ BX, slimit-8(SP)
-	JAE  segdone              // s >= sLimit
-	// Insert one of each f3InsertStep positions the match covers, from its
-	// third: for i := begin + 2; i < s-8; i += f3InsertStep.
-	MOVQ begin-24(SP), DX
-	ADDQ $2, DX               // &in[i]
-	LEAQ -8(BX), R15          // &in[s-8]
-	MOVQ DX, CX
-	SUBQ R12, CX
-	ADDL R13, CX              // base + i
-
-insloop:
-	CMPQ DX, R15
-	JAE  insdone
-	MOVQ (DX), AX
-	F3HASH(AX)
-	MOVL (DI)(AX*8), R11
-	MOVL R11, 4(DI)(AX*8)
-	MOVL CX, (DI)(AX*8)
-	ADDQ $9, DX
-	ADDL $9, CX
-	JMP  insloop
-
-insdone:
-	// Insert s-2, and look for a match at s.
-	MOVQ -2(BX), AX
-	F3HASH(AX)
-	MOVQ BX, CX
-	SUBQ R12, CX
-	LEAL -2(R13)(CX*1), CX    // base + s - 2
-	MOVL (DI)(AX*8), R11
-	MOVL R11, 4(DI)(AX*8)
-	MOVL CX, (DI)(AX*8)
-	CALL  f3Probe<>(SB)
-	TESTL R15, R15
-	JNZ   match
-	INCQ  BX
-	JMP   search
-
-storefull:
-	MOVQ $1, CX
-	JMP  ret
-
-segdone:
-	XORL CX, CX
-
-ret:
-	MOVQ st+48(FP), AX
-	MOVQ CX, ST_RET(AX)
-	MOVQ begin-24(SP), CX
-	SUBQ R12, CX
-	MOVQ CX, ST_BEGIN(AX)
-	SUBQ R12, BX
-	MOVQ BX, ST_S(AX)
-	SUBQ R12, R8
-	MOVQ R8, ST_EMIT(AX)
-	SUBQ seqs+16(FP), R10
-	SHRQ $3, R10
-	MOVQ R10, ST_SEQ(AX)
-	RET
+// func f4LoopAsm(tbl *[1 << f3Order][2]uint32, freqs *deflateFreqs, seqs *deflateSequence, in []byte, st *fsLoopState)
+//
+// The search loop of deflateCompressFast4: f3LoopAsm with f4Hash,
+// f4SkipLog and the lazy step.
+//
+// BOUNDS: as f3LoopAsm (kept by deflateCompressFast4), with these
+// differences:
+// * in: the lazy step probes s+1 only for s < sLimit (as the search after a
+//   miss, s + 13 <= len(in)).
+// * tbl: buckets f4Hash(...) < 2^16 (read, written).
+// * The 40-byte frame.
+TEXT ·f4LoopAsm(SB), NOSPLIT, $40-56
+#define F3LHASH(r) F4HASH(r)
+#define F3LSKIPLOG 6
+#define F3L_LAZY
+#include "compress_fast3_loop_amd64.h"
+#undef F3LHASH
+#undef F3LSKIPLOG
+#undef F3L_LAZY
