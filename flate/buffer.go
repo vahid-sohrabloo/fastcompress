@@ -185,17 +185,17 @@ func (c *Compressor) SkipIncompressibleMode() SkipMode { return c.c.SkipIncompre
 // Level 4 likewise, in the style of klauspost/compress's level 4: the
 // level 3 search with a hash of 5 bytes and lazy matching (a longer match
 // at the next position is taken). On the Silesia corpus in 4 KiB to 1 MiB
-// pieces it is about 1.1-1.3x as fast as level 4 without the tuning for
-// 3.5-5% more output (0.7-3.7% less than klauspost/compress's level 4, at
-// about its speed or faster). Its table takes 512 KiB.
+// pieces it is about 1.5-1.6x as fast as level 4 without the tuning for
+// 1.6-5.7% more output (0.7-3.7% less than klauspost/compress's level 4, at
+// 1.25-1.4x its speed). Its table takes 512 KiB.
 //
 // Levels 5 and 6 likewise, in the style of klauspost/compress's levels 5
 // and 6: two hash tables (of 4 bytes, and of 7 bytes with two positions per
 // hash, tried first), a look at the next position after a short match, and
 // a look for a longer match ending past the end of each match. On the
-// Silesia corpus in 4 KiB to 1 MiB pieces they are about 1.3-1.5x as fast
+// Silesia corpus in 4 KiB to 1 MiB pieces they are about 1.45-1.7x as fast
 // as without the tuning for 2-5.5% (level 6: 1.5-5%) more output, and
-// 1.1-1.25x (level 6: 1.05-1.2x) as fast as klauspost/compress's level 5
+// 1.25-1.35x (level 6: 1.2-1.35x) as fast as klauspost/compress's level 5
 // (6) at about its size or less. Their tables take 768 KiB.
 //
 // Levels 2..4, on inputs with history, use match-finder hash tables

@@ -4,10 +4,12 @@
 #   bench/compare-lz4.sh [-mode c|d] [-l "1 2 9 12"] [-f "FILE..."] [-B BLOCK] [-D] [-S] [-dict] [-favor] [-T N] [-p] [-i SECS] [-g SECS] [-n RUNS] -label NAME
 #
 # Writes bench/results/<date>-lz4-<label>.md. Each row: taskset -c $CPU, RUNS
-# (default 3) interleaved C/Go runs, median speed reported. C runs
-# `lz4 -b<L> -T1 -B<BLOCK> -i<SECS> FILE` (one frame per file, independent
-# blocks, no checksums; with a custom -B the CLI compresses one block per
-# LZ4F_compressUpdate, single-threaded); Go runs `lz4bench` the same way.
+# (default 3) interleaved C/Go runs, median speed reported; each round runs
+# every row once, so noise on the machine does not land on all runs of one
+# row. C runs `lz4 -b<L> -T1 -B<BLOCK> -i<SECS> FILE` (one frame per file,
+# independent blocks, no checksums; with a custom -B the CLI compresses one
+# block per LZ4F_compressUpdate, single-threaded); Go runs `lz4bench` the
+# same way.
 # Both report the best mean time per pass of ~1 s runs. Keep CPU $CPU's SMT
 # sibling and the rest of the machine idle. Rows whose C and Go ratios differ
 # are flagged "MISMATCH" (the port must be byte-identical). -mode d compares
@@ -133,33 +135,38 @@ mkdir -p bench/results
   echo "|---|---|---|---|---|---|---|${PIERREC:+---|---|---|}"
 } > "$OUT"
 
-declare -A PCTS PPCTS
-for f in $FILES; do
-  bname=$(basename "$f")
-  for lvl in $LEVELS; do
-    echo "== $bname L$lvl" >&2
-    cs=(); gs=(); ps=(); cr=""; gr=""; pr=""
-    for ((r = 0; r < RUNS; r++)); do
+declare -A PCTS PPCTS CS GS PS CR GR PR
+for ((r = 0; r < RUNS; r++)); do
+  for f in $FILES; do
+    for lvl in $LEVELS; do
+      echo "== $(basename "$f") L$lvl round $((r + 1))/$RUNS" >&2
+      k="$f $lvl"
       read -r cm cr <<<"$(c_bench "$lvl" "$f")"
       read -r gm gr <<<"$(go_bench "$lvl" "$f")"
-      cs+=("$cm"); gs+=("$gm")
+      CS[$k]+=" $cm"; GS[$k]+=" $gm"; CR[$k]=$cr; GR[$k]=$gr
       if [ -n "$PIERREC" ]; then
         read -r pm pr <<<"$(p_bench "$lvl" "$f")"
         [ -n "$pm" ] && [ -n "$pr" ] || { echo "could not parse pierrecbench output for $f" >&2; exit 1; }
-        ps+=("$pm")
+        PS[$k]+=" $pm"; PR[$k]=$pr
       fi
     done
-    c=$(printf '%s\n' "${cs[@]}" | median)
-    g=$(printf '%s\n' "${gs[@]}" | median)
+  done
+done
+for f in $FILES; do
+  bname=$(basename "$f")
+  for lvl in $LEVELS; do
+    k="$f $lvl"; cr=${CR[$k]}; gr=${GR[$k]}
+    c=$(printf '%s\n' ${CS[$k]} | median)
+    g=$(printf '%s\n' ${GS[$k]} | median)
     pct=$(awk -v g="$g" -v c="$c" 'BEGIN{printf "%.1f", 100*g/c}')
     flag=""
     [ "$cr" = "$gr" ] || flag=" MISMATCH"
     pcols=""
     if [ -n "$PIERREC" ]; then
-      p=$(printf '%s\n' "${ps[@]}" | median)
+      p=$(printf '%s\n' ${PS[$k]} | median)
       ppct=$(awk -v g="$p" -v c="$c" 'BEGIN{printf "%.1f", 100*g/c}')
       PPCTS[$lvl]="${PPCTS[$lvl]:-} $ppct"
-      pcols=" $p | $ppct% | $pr |"
+      pcols=" $p | $ppct% | ${PR[$k]} |"
     fi
     echo "| $bname | $lvl | $c | $g | $pct%$flag | $cr | $gr |$pcols" >> "$OUT"
     PCTS[$lvl]="${PCTS[$lvl]:-} $pct"
