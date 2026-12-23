@@ -1742,7 +1742,7 @@ func (d *dctx) execBlockSeqs(dst []byte, dstCap int, b *decodedBlock) (int, dErr
 	if dstCap == 0 && len(b.seqs) > 0 {
 		return 0, dErrBlockDstSizeTooSmall // NULL not handled
 	}
-	d.ddictIsCold = false
+	d.ddictIsCold, d.ddictFresh = false, false
 
 	extra := d.litExtraBuffer[:]
 	l := litState{lits: b.lits[:litSize+wildcopyOverlength], end: litSize}
@@ -1913,17 +1913,33 @@ func (d *dctx) decompressBlockInternal(dst []byte, dstCap int, src []byte, strea
 			}
 		}
 
-		d.ddictIsCold = false
+		fresh := d.ddictFresh
+		d.ddictIsCold, d.ddictFresh = false, false
 
 		if usePrefetchDecoder {
 			return d.decompressSequencesLongBody(out, ostart, dstCap, src[ip:], nbSeq, isLongOffset)
 		}
 
 		// else
-		if d.litBufferLocation == split {
-			return d.decompressSequencesBodySplitLitBuffer(out, ostart, dstCap, src[ip:], nbSeq, isLongOffset)
+		loc := d.litBufferLocation
+		var n int
+		if loc == split {
+			n, e = d.decompressSequencesBodySplitLitBuffer(out, ostart, dstCap, src[ip:], nbSeq, isLongOffset)
+		} else {
+			n, e = d.decompressSequencesBody(out, ostart, dstCap, src[ip:], nbSeq, isLongOffset)
 		}
-		return d.decompressSequencesBody(out, ostart, dstCap, src[ip:], nbSeq, isLongOffset)
+		if e != 0 && fresh {
+			// Go: a hot dictionary chose this loop; a fresh context, with
+			// the dictionary cold, decodes the block with the prefetch
+			// loop, which checks the bitstream's end before it runs the
+			// last sequences and so can fail with another error. Give that
+			// one, so that the error does not depend on the frames decoded
+			// before. Only the literals' bytes may have moved, which
+			// change no error.
+			d.litBufferLocation = loc
+			return d.decompressSequencesLongBody(out, ostart, dstCap, src[ip:], nbSeq, isLongOffset)
+		}
+		return n, e
 	}
 }
 

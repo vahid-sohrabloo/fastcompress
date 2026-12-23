@@ -173,6 +173,9 @@ func (d *dctx) copyDDictParameters(dd *ddict) {
 // decompressBeginUsingDDict resets d for a new frame using dd (nil: no
 // dictionary). C: zstd_decompress.c:ZSTD_decompressBegin_usingDDict
 func (d *dctx) decompressBeginUsingDDict(dd *ddict) {
+	// Go: not cold without a dictionary, as on a fresh context (C keeps
+	// the flag of an earlier frame that failed before its sequences).
+	d.ddictIsCold, d.ddictFresh = false, dd != nil
 	if dd != nil {
 		// C: dctx->dictEnd != dictEnd (the dictionary is "hot" when the
 		// previous frame ended its use of it). Go compares where the slices
