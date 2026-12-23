@@ -2,7 +2,7 @@
 // directory per size bucket, one file per input), each compressed whole
 // with one reused compressor: klauspost/compress gzip (Writer Reset, Write,
 // Close) at levels 1 to 6 against fastcompress gzip.Compressor at levels
-// 1..6 with SetSmallInputTuning off and at levels 1..4 with it on. Besides MB/s (of input) each
+// 1..6 with SetSmallInputTuning off and on. Besides MB/s (of input) each
 // result reports pct_size, the total output size in percent of the input.
 //
 //	SMALLINPUT_CORPUS=/path/to/buckets go test -bench . -count 10
@@ -64,9 +64,6 @@ func compressors(tb testing.TB) (names []string, fns map[string]compressFunc) {
 	}
 	for l := 1; l <= 6; l++ {
 		for _, on := range []bool{false, true} {
-			if on && l > 4 {
-				continue // the tuning only changes levels 1..4
-			}
 			c, err := fgzip.NewCompressor(l)
 			if err != nil {
 				tb.Fatal(err)

@@ -44,6 +44,13 @@ type lazyLoopState struct {
 // next position. If no, it outputs the match.
 // port of deflate_compress_lazy
 func deflateCompressLazy(c *Compressor, in []byte, os *outputBitstream) {
+	// not in C (SetSmallInputTuning, small_input.go): the search of
+	// compress_fast5.go at levels 5 and 6.
+	if c.useFast5(len(in)) {
+		c.pg.runClean = false
+		deflateCompressFast5(c, in, os)
+		return
+	}
 	deflateCompressLazyGeneric(c, in, os, false)
 }
 
