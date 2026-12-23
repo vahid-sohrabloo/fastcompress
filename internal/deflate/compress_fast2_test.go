@@ -26,8 +26,8 @@ func f2Words(seed uint64, n int) []byte {
 }
 
 // fastLevelsOwn are the levels with a search of their own with the
-// small-input tuning in compress_fast2.go and compress_fast3.go.
-var fastLevelsOwn = []int{2, 3, 4}
+// small-input tuning in compress_fast2.go to compress_fast5.go.
+var fastLevelsOwn = []int{2, 3, 4, 5, 6}
 
 // f2Compressor returns a compressor at level (2 or 3) with the small-input
 // tuning on.
@@ -49,6 +49,12 @@ func f2Fill(c *Compressor, v uint32) {
 			c.pg.f3Tab[i] = [2]uint32{v, v}
 		}
 	}
+	if c.pg.f5Long != nil {
+		for i := range c.pg.f5Long {
+			c.pg.f5Short[i] = v
+			c.pg.f5Long[i] = [2]uint32{v, v}
+		}
+	}
 }
 
 // f2Has reports whether an entry of c's table is v.
@@ -58,6 +64,16 @@ func f2Has(c *Compressor, v uint32) bool {
 	}
 	if c.pg.f3Tab != nil {
 		for _, b := range c.pg.f3Tab {
+			if b[0] == v || b[1] == v {
+				return true
+			}
+		}
+	}
+	if c.pg.f5Long != nil {
+		if slices.Contains(c.pg.f5Short[:], v) {
+			return true
+		}
+		for _, b := range c.pg.f5Long {
 			if b[0] == v || b[1] == v {
 				return true
 			}
@@ -160,7 +176,7 @@ func testFast2Overflow(t *testing.T, level int) {
 func TestFast2NoAlloc(t *testing.T) {
 	for _, level := range fastLevelsOwn {
 		c := mustCompressor(t, level)
-		if c.pg.f2Tab != nil || c.pg.f3Tab != nil {
+		if c.pg.f2Tab != nil || c.pg.f3Tab != nil || c.pg.f5Long != nil {
 			t.Fatalf("level %d: table allocated without the tuning", level)
 		}
 		c.SetSmallInputTuning(true)
@@ -170,4 +186,30 @@ func TestFast2NoAlloc(t *testing.T) {
 			t.Fatalf("level %d: %v allocations per call", level, a)
 		}
 	}
+}
+
+// FuzzFast2: the searches of their own of levels 2 to 6 with the
+// small-input tuning round-trip, and compressors reused across the fuzz
+// inputs give fresh ones' output.
+func FuzzFast2(f *testing.F) {
+	f.Add([]byte("hello, hello, hello, world, hello, hello"))
+	f.Add(jsonLike(1, 3000))
+	f.Add(f2Words(2, 20000))
+	f.Add(bytes.Repeat([]byte("abcdabcxabcd"), 50))
+	f.Add(randData(3, 500))
+	cs := make([]*Compressor, len(fastLevelsOwn))
+	for i, level := range fastLevelsOwn {
+		cs[i] = f2Compressor(f, level)
+	}
+	f.Fuzz(func(t *testing.T, in []byte) {
+		for i, c := range cs {
+			got := compressAt(t, c, in)
+			if err := checkDecode(t, got, in); err != nil {
+				t.Fatalf("level %d, %d bytes: %v", fastLevelsOwn[i], len(in), err)
+			}
+			if fresh := compressAt(t, f2Compressor(t, fastLevelsOwn[i]), in); !bytes.Equal(got, fresh) {
+				t.Fatalf("level %d, %d bytes: reused compressor's output differs from a fresh one's", fastLevelsOwn[i], len(in))
+			}
+		}
+	})
 }
