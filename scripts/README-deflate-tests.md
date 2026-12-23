@@ -44,7 +44,9 @@ all random inputs, both FASTCOMPRESS_FUZZ_ASM modes. The partitions (`scripts/de
 disjoint and together the whole package (`other` was only run by CI before). noasm stays -short as in
 the rounds (CI runs it in full). CI (.github/workflows/ci.yml) runs each partition as its own matrix
 job (`-run`/`-skip` from `deflate-groups.sh -regex`, default build then `-tags noasm`), so no single go
-test of the package has to fit the whole suite in its 60m timeout; the other packages are one more job.
+test of the package has to fit the whole suite in its 60m timeout; flate, gzip, zlib and the other DEFLATE
+packages are one more job (flate). A pull request runs only the groups of the codecs it changes
+(scripts/ci-groups.sh -areas); a push to main runs all.
 
 ## Parallel cases
 
