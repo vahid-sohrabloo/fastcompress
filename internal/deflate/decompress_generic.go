@@ -150,106 +150,10 @@ func (d *Decompressor) decompressDefault(in, out []byte, wantIn, wantOut bool) (
 			}
 
 			// Decode the litlen and offset codeword lengths.
-			i = 0
-			for ok := true; ok; ok = i < numLitlenSyms+numOffsetSyms { // C: do { ... } while (i < num_litlen_syms + num_offset_syms)
-				var presym uint32   // C: presym
-				var repVal uint8    // C: rep_val
-				var repCount uint32 // C: rep_count
-
-				if uint8(bitsleft) < deflateMaxPreCodewordLen+7 {
-					// C: REFILL_BITS()
-					if inEnd-inNext >= 8 {
-						bitbuf |= binary.LittleEndian.Uint64(in[inNext:]) << (bitsleft & 63)
-						inNext += 8 - 1
-						inNext -= int((bitsleft >> 3) & 0x7)
-						bitsleft |= maxBitsleft &^ 7
-					} else {
-						for uint8(bitsleft) < consumableNbits {
-							if inNext != inEnd {
-								bitbuf |= uint64(in[inNext]) << uint8(bitsleft)
-								inNext++
-							} else {
-								overreadCount++
-								if !(overreadCount <= 8) { // SAFETY_CHECK(overread_count <= sizeof(bitbuf_t))
-									return libdeflateBadData, 0, 0
-								}
-							}
-							bitsleft += 8
-						}
-					}
-					// C: end of REFILL_BITS()
-				}
-
-				// The code below assumes that the precode decode table
-				// doesn't have any subtables (PRECODE_TABLEBITS ==
-				// DEFLATE_MAX_PRE_CODEWORD_LEN).
-
-				// Decode the next precode symbol.
-				entry = d.precodeDecodeTable[bitbuf&(1<<deflateMaxPreCodewordLen-1)]
-				bitbuf >>= entry & 63 // C: (u8)entry
-				bitsleft -= entry     // optimization: subtract full entry
-				presym = entry >> 16
-
-				if presym < 16 {
-					// Explicit codeword length
-					d.lens[i] = uint8(presym)
-					i++
-					continue
-				}
-
-				// Run-length encoded codeword lengths.
-				//
-				// The repeat count is not checked against the number of
-				// elements here: lens has room for the worst-case overrun
-				// (DEFLATE_MAX_LENS_OVERRUN, 138 zeroes when only 1 length
-				// was remaining). For presyms 16 and 17 the maximum number
-				// of entries is always written, which avoids branches.
-				if presym == 16 {
-					// Repeat the previous length 3 - 6 times.
-					if !(i != 0) { // SAFETY_CHECK(i != 0)
-						return libdeflateBadData, 0, 0
-					}
-					repVal = d.lens[i-1]
-					repCount = 3 + uint32(bitbuf)&3
-					bitbuf >>= 2
-					bitsleft -= 2
-					l := d.lens[i : i+6]
-					l[0] = repVal
-					l[1] = repVal
-					l[2] = repVal
-					l[3] = repVal
-					l[4] = repVal
-					l[5] = repVal
-					i += repCount
-				} else if presym == 17 {
-					// Repeat zero 3 - 10 times.
-					repCount = 3 + uint32(bitbuf)&7
-					bitbuf >>= 3
-					bitsleft -= 3
-					l := d.lens[i : i+10]
-					l[0] = 0
-					l[1] = 0
-					l[2] = 0
-					l[3] = 0
-					l[4] = 0
-					l[5] = 0
-					l[6] = 0
-					l[7] = 0
-					l[8] = 0
-					l[9] = 0
-					i += repCount
-				} else {
-					// Repeat zero 11 - 138 times.
-					repCount = 11 + uint32(bitbuf)&0x7f
-					bitbuf >>= 7
-					bitsleft -= 7
-					clear(d.lens[i : i+repCount]) // C: memset
-					i += repCount
-				}
-			}
-
-			// Unnecessary, but check this for consistency with zlib.
-			if !(i == numLitlenSyms+numOffsetSyms) { // SAFETY_CHECK
+			var ok bool
+			bitbuf, bitsleft, inNext, overreadCount, ok = decodeLens(&d.lens, &d.precodeDecodeTable, in,
+				numLitlenSyms+numOffsetSyms, bitbuf, bitsleft, inNext, overreadCount)
+			if !ok {
 				return libdeflateBadData, 0, 0
 			}
 
@@ -652,6 +556,23 @@ func (d *Decompressor) decompressDefault(in, out []byte, wantIn, wantOut bool) (
 		// critical, as most time is spent in the fastloop above instead,
 		// so some optimizations are omitted here in favor of smaller code.
 	genericLoop: // C: label generic_loop
+		// amd64 with BMI2: the assembly (decompress_genericloop_amd64.s)
+		// runs the iterations of the loop below while an item starts with
+		// at least 8 input bytes left; the loop continues from where it
+		// returns.
+		if useGenericAsm {
+			var status int
+			bitbuf, bitsleft, inNext, outNext, status = decompressGenericAsm(in, out, litlenTable, offsetTable,
+				d.litlenTablebits, bitbuf, bitsleft, inNext, outNext)
+			switch status {
+			case fastloopEndOfBlock:
+				goto blockDone // C: goto block_done
+			case fastloopBadData:
+				return libdeflateBadData, 0, 0
+			case fastloopInsufficientSpace:
+				return libdeflateInsufficientSpace, 0, 0
+			}
+		}
 		for {
 			var length, offset uint32 // C: length, offset
 			var src, dst int          // C: src, dst
@@ -794,4 +715,114 @@ func (d *Decompressor) decompressDefault(in, out []byte, wantIn, wantOut bool) (
 		}
 	}
 	return libdeflateSuccess, actualIn, actualOut
+}
+
+// decodeLens decodes the total litlen and offset codeword lengths of a
+// dynamic Huffman block header into lens with the precode decode table
+// (C: the do-while loop after the precode decode table is built, and the
+// SAFETY_CHECK after it), from the given bit state, and returns the updated
+// state; ok is false where C fails a SAFETY_CHECK. It is a separate function
+// so that the compiler keeps the state in registers.
+func decodeLens(lens *[deflateNumLitlenSyms + deflateNumOffsetSyms + deflateMaxLensOverrun]uint8,
+	precodeTable *[precodeEnough]uint32, in []byte, total uint32, bitbuf uint64, bitsleft uint32,
+	inNext, overreadCount int) (bitbufRet uint64, bitsleftRet uint32, inNextRet, overreadCountRet int, ok bool) {
+	i := uint32(0)                       // C: i
+	for ok := true; ok; ok = i < total { // C: do { ... } while (i < num_litlen_syms + num_offset_syms)
+		if uint8(bitsleft) < deflateMaxPreCodewordLen+7 {
+			// C: REFILL_BITS()
+			if len(in)-inNext >= 8 {
+				bitbuf |= binary.LittleEndian.Uint64(in[inNext:]) << (bitsleft & 63)
+				inNext += 8 - 1
+				inNext -= int((bitsleft >> 3) & 0x7)
+				bitsleft |= maxBitsleft &^ 7
+			} else {
+				for uint8(bitsleft) < consumableNbits {
+					if inNext != len(in) {
+						bitbuf |= uint64(in[inNext]) << uint8(bitsleft)
+						inNext++
+					} else {
+						overreadCount++
+						if !(overreadCount <= 8) { // SAFETY_CHECK(overread_count <= sizeof(bitbuf_t))
+							return bitbuf, bitsleft, inNext, overreadCount, false
+						}
+					}
+					bitsleft += 8
+				}
+			}
+			// C: end of REFILL_BITS()
+		}
+
+		// The code below assumes that the precode decode table doesn't
+		// have any subtables (PRECODE_TABLEBITS ==
+		// DEFLATE_MAX_PRE_CODEWORD_LEN).
+
+		// Decode the next precode symbol.
+		entry := precodeTable[bitbuf&(1<<deflateMaxPreCodewordLen-1)] // C: entry
+		bitbuf >>= entry & 63                                         // C: (u8)entry
+		bitsleft -= entry                                             // optimization: subtract full entry
+		presym := entry >> 16                                         // C: presym
+
+		if presym < 16 {
+			// Explicit codeword length
+			lens[i] = uint8(presym)
+			i++
+			continue
+		}
+
+		// Run-length encoded codeword lengths.
+		//
+		// The repeat count is not checked against the number of elements
+		// here: lens has room for the worst-case overrun
+		// (DEFLATE_MAX_LENS_OVERRUN, 138 zeroes when only 1 length was
+		// remaining). For presyms 16 and 17 the maximum number of entries
+		// is always written, which avoids branches.
+		if presym == 16 {
+			// Repeat the previous length 3 - 6 times.
+			if !(i != 0) { // SAFETY_CHECK(i != 0)
+				return bitbuf, bitsleft, inNext, overreadCount, false
+			}
+			repVal := lens[i-1]              // C: rep_val
+			repCount := 3 + uint32(bitbuf)&3 // C: rep_count
+			bitbuf >>= 2
+			bitsleft -= 2
+			l := lens[i : i+6]
+			l[0] = repVal
+			l[1] = repVal
+			l[2] = repVal
+			l[3] = repVal
+			l[4] = repVal
+			l[5] = repVal
+			i += repCount
+		} else if presym == 17 {
+			// Repeat zero 3 - 10 times.
+			repCount := 3 + uint32(bitbuf)&7
+			bitbuf >>= 3
+			bitsleft -= 3
+			l := lens[i : i+10]
+			l[0] = 0
+			l[1] = 0
+			l[2] = 0
+			l[3] = 0
+			l[4] = 0
+			l[5] = 0
+			l[6] = 0
+			l[7] = 0
+			l[8] = 0
+			l[9] = 0
+			i += repCount
+		} else {
+			// Repeat zero 11 - 138 times.
+			repCount := 11 + uint32(bitbuf)&0x7f
+			bitbuf >>= 7
+			bitsleft -= 7
+			clear(lens[i : i+repCount]) // C: memset
+			i += repCount
+		}
+	}
+
+	// Unnecessary, but check this for consistency with zlib.
+	if !(i == total) { // SAFETY_CHECK
+		return bitbuf, bitsleft, inNext, overreadCount, false
+	}
+	return bitbuf, bitsleft, inNext, overreadCount, true
 }

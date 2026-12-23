@@ -124,6 +124,9 @@ const (
 	fastloopContinue   = 0 // loop condition false: continue in the Go code
 	fastloopEndOfBlock = 1 // end-of-block codeword consumed: C's goto block_done
 	fastloopBadData    = 2 // SAFETY_CHECK(offset <= out_next - out) failed
+	// decompressGenericAsm only: no room in out for a literal or a match
+	// (libdeflateInsufficientSpace).
+	fastloopInsufficientSpace = 3
 )
 
 // fastloopChunkOut bounds the output of one decompressFastloopAsm call: an
