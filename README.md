@@ -40,6 +40,31 @@ go get github.com/vahid-sohrabloo/fastcompress
 Single-threaded, one core, Silesia corpus. Every number, chart and method
 is in **[BENCHMARKS.md](BENCHMARKS.md)**.
 
+### Small inputs
+
+DEFLATE on inputs of 4 to 64 KiB (Silesia cut into pieces, each compressed
+whole with one reused gzip compressor), against klauspost at the same level
+number:
+
+| Mode, level | Speed vs klauspost: 4 / 16 / 64 KiB | Output vs klauspost |
+|---|---|---|
+| default, 1 | 0.91x / 0.96x / 0.95x | 8.4-9.3% smaller |
+| default, 6 | 0.88x / 0.88x / 0.90x | 4.0-4.7% smaller |
+| default, 9 | 1.88x / 2.17x / 2.09x | 2.0-2.5% smaller |
+| `SetSmallInputTuning`, 1 | 1.20x / 1.13x / 1.13x | 4.9-5.9% smaller |
+| `SetSmallInputTuning`, 3 | 1.37x / 1.34x / 1.26x | 0.6% smaller to 0.5% larger |
+| `SetSmallInputTuning`, 6 | 1.34x / 1.29x / 1.33x | 0.1-1.0% smaller |
+
+By default the output is libdeflate's, and on small inputs levels 1 to 6
+are slower than klauspost's level of the same number (0.63x to 0.96x; level
+2 is the slowest) and write 4-10% less. `SetSmallInputTuning` is opt-in:
+levels 1 to 6 then run other searches, faster than klauspost at about its
+output size, and the output is no longer libdeflate's (3-9% larger).
+`SetSkipIncompressibleMode(flate.SkipFast)` changes neither speed nor size
+on these inputs; it pays on incompressible data. Decompressing blocks of 1,
+4 and 16 KiB runs at 105%, 102% and 100-101% of libdeflate's speed. See
+[BENCHMARKS.md](BENCHMARKS.md#deflate-gzip-and-zlib).
+
 ### Levels are not the same across libraries
 
 Our levels are the C libraries' levels, and the same number in another Go
@@ -434,8 +459,8 @@ match finder, the sequence writer of the block flush, the match finder's
 table init / rebase (SSE2), and, for the near-optimal levels 10..12, the
 binary-tree match finding loop (`btMatchLoopAsm`) and the backward
 min-cost-path pass (`minCostPathAsm`), and with `SetSmallInputTuning` the
-searches of levels 1 to 6. The rest of levels 10..12 and
-Adler-32 are Go only; CRC-32 is `hash/crc32`. Each routine has a fuzz
+searches of levels 1 to 6, and Adler-32 (AVX2). The rest of levels 10..12
+is Go only; CRC-32 is `hash/crc32`. Each routine has a fuzz
 target comparing it with the Go code. On arm64 assembly runs the decoder's
 fast loop, the level 1 loop, the lazy / lazy2 loop of levels 5..9 and the
 hash-chain search (`hcLongestMatchAsm`, which the Go greedy loop of levels

@@ -1,9 +1,11 @@
 // Package smallinput benchmarks gzip compression of many small inputs (a
 // directory per size bucket, one file per input), each compressed whole
 // with one reused compressor: klauspost/compress gzip (Writer Reset, Write,
-// Close) at levels 1 to 6 against fastcompress gzip.Compressor at levels
-// 1..6 with SetSmallInputTuning off and on. Besides MB/s (of input) each
-// result reports pct_size, the total output size in percent of the input.
+// Close) at levels 1 to 9 against fastcompress gzip.Compressor at levels
+// 1..9, and at levels 1..6 with SetSmallInputTuning on. SMALLINPUT_SKIPFAST=1
+// adds the fastcompress runs again with SetSkipIncompressibleMode(SkipFast)
+// (suffix _skipfast). Besides MB/s (of input) each result reports pct_size,
+// the total output size in percent of the input.
 //
 //	SMALLINPUT_CORPUS=/path/to/buckets go test -bench . -count 10
 package smallinput
@@ -16,6 +18,7 @@ import (
 	"testing"
 
 	kgzip "github.com/klauspost/compress/gzip"
+	"github.com/vahid-sohrabloo/fastcompress/flate"
 	fgzip "github.com/vahid-sohrabloo/fastcompress/gzip"
 )
 
@@ -46,7 +49,7 @@ type compressFunc func(src []byte) []byte
 
 func compressors(tb testing.TB) (names []string, fns map[string]compressFunc) {
 	fns = map[string]compressFunc{}
-	for _, l := range []int{1, 2, 3, 4, 5, 6} {
+	for _, l := range []int{1, 2, 3, 4, 5, 6, 7, 8, 9} {
 		w, err := kgzip.NewWriterLevel(nil, l)
 		if err != nil {
 			tb.Fatal(err)
@@ -62,22 +65,35 @@ func compressors(tb testing.TB) (names []string, fns map[string]compressFunc) {
 			return buf.Bytes()
 		}
 	}
-	for l := 1; l <= 6; l++ {
-		for _, on := range []bool{false, true} {
-			c, err := fgzip.NewCompressor(l)
-			if err != nil {
-				tb.Fatal(err)
-			}
-			c.SetSmallInputTuning(on)
-			dst := make([]byte, 0, 256<<10)
-			name := fmt.Sprintf("fast_L%d", l)
-			if on {
-				name += "_small"
-			}
-			names = append(names, name)
-			fns[name] = func(src []byte) []byte {
-				dst, _ = c.AppendCompress(dst[:0], src)
-				return dst
+	skips := []bool{false}
+	if os.Getenv("SMALLINPUT_SKIPFAST") == "1" {
+		skips = append(skips, true)
+	}
+	for _, skip := range skips {
+		for l := 1; l <= 9; l++ {
+			for _, on := range []bool{false, true} {
+				if on && l > 6 {
+					continue
+				}
+				c, err := fgzip.NewCompressor(l)
+				if err != nil {
+					tb.Fatal(err)
+				}
+				c.SetSmallInputTuning(on)
+				name := fmt.Sprintf("fast_L%d", l)
+				if on {
+					name += "_small"
+				}
+				if skip {
+					c.SetSkipIncompressibleMode(flate.SkipFast)
+					name += "_skipfast"
+				}
+				dst := make([]byte, 0, 256<<10)
+				names = append(names, name)
+				fns[name] = func(src []byte) []byte {
+					dst, _ = c.AppendCompress(dst[:0], src)
+					return dst
+				}
 			}
 		}
 	}
