@@ -231,7 +231,14 @@ func countEStats(c *cctx, cd *cdict, windowLog uint32, st *entropyStats, src, wo
 	ss := &c.seqStore
 
 	// literals stats
-	for _, b := range ss.literals {
+	//
+	// Go: compressBlockInternal leaves the literals of a block without
+	// sequences in src, not in the sequence store.
+	literals := ss.literals
+	if len(ss.sequences) == 0 {
+		literals = src
+	}
+	for _, b := range literals {
 		st.countLit[b]++
 	}
 
