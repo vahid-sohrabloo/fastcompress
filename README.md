@@ -42,28 +42,51 @@ is in **[BENCHMARKS.md](BENCHMARKS.md)**.
 
 ### Small inputs
 
-DEFLATE on inputs of 4 to 64 KiB (Silesia cut into pieces, each compressed
-whole with one reused gzip compressor), against klauspost at the same level
-number:
+On many small payloads (API responses, RPC messages, log records) there are
+two ways to run DEFLATE, and both are faster than klauspost/compress at
+about the same output size. Inputs of 4, 16 and 64 KiB (Silesia cut into pieces, each compressed
+whole with one reused gzip compressor):
 
-| Mode, level | Speed vs klauspost: 4 / 16 / 64 KiB | Output vs klauspost |
-|---|---|---|
-| default, 1 | 0.91x / 0.96x / 0.95x | 8.4-9.3% smaller |
-| default, 6 | 0.88x / 0.88x / 0.90x | 4.0-4.7% smaller |
-| default, 9 | 1.88x / 2.17x / 2.09x | 2.0-2.5% smaller |
-| `SetSmallInputTuning`, 1 | 1.20x / 1.13x / 1.13x | 4.9-5.9% smaller |
-| `SetSmallInputTuning`, 3 | 1.37x / 1.34x / 1.26x | 0.6% smaller to 0.5% larger |
-| `SetSmallInputTuning`, 6 | 1.34x / 1.29x / 1.33x | 0.1-1.0% smaller |
+| You want | Use | Compared with klauspost | Speed: 4 / 16 / 64 KiB | Output |
+|---|---|---|---|---|
+| The fastest | `SetSmallInputTuning`, level 1 | level 1 | 1.20x / 1.13x / 1.13x | 4.9-5.9% smaller |
+| A middle level, faster | `SetSmallInputTuning`, level 3 | level 3 | 1.37x / 1.34x / 1.26x | 0.6% smaller to 0.5% larger |
+| Their default size, faster | `SetSmallInputTuning`, level 6 | level 6 | 1.34x / 1.29x / 1.33x | 0.1-1.0% smaller |
+| libdeflate's exact bytes | default, level 1 | level 6 (5 at 64 KiB), the same size | 1.5x / 1.8x / 1.8x | 0.1% smaller to 1.1% larger |
+| The smallest output | default, level 9 | level 9 | 1.88x / 2.17x / 2.09x | 2.0-2.5% smaller |
 
-By default the output is libdeflate's, and on small inputs levels 1 to 6
-are slower than klauspost's level of the same number (0.63x to 0.96x; level
-2 is the slowest) and write 4-10% less. `SetSmallInputTuning` is opt-in:
-levels 1 to 6 then run other searches, faster than klauspost at about its
-output size, and the output is no longer libdeflate's (3-9% larger).
-`SetSkipIncompressibleMode(flate.SkipFast)` changes neither speed nor size
-on these inputs; it pays on incompressible data. Decompressing blocks of 1,
-4 and 16 KiB runs at 105%, 102% and 100-101% of libdeflate's speed. See
-[BENCHMARKS.md](BENCHMARKS.md#deflate-gzip-and-zlib).
+**`SetSmallInputTuning(true)`** is the switch for small payloads. By
+default every level runs libdeflate's match search, which is built to get
+the smallest output out of each level, not for speed on a few KiB. With the tuning on, levels 1 to 6 run searches made for small
+inputs instead (hash tables sized to the input, in assembly on amd64):
+
+```go
+c, _ := gzip.NewCompressor(6) // also flate and zlib; levels 1 to 6
+c.SetSmallInputTuning(true)   // once; the Compressor is reused
+out, _ := c.AppendCompress(dst[:0], payload)
+```
+
+- **Gain:** 1.2x to 2.2x the speed of the same level without it, and 1.13x
+  to 1.47x klauspost's speed at the same level number.
+- **Cost:** the output is 3-9% larger than without it (about klauspost's
+  size or smaller), and it is no longer byte-for-byte libdeflate's. Any
+  DEFLATE, gzip or zlib decoder reads it.
+- **Memory:** 64 KiB more at level 1, up to 768 KiB at levels 5 and 6,
+  allocated once per compressor.
+- **Scope:** off by default. A `Compressor` uses it for every input, a
+  streaming `Writer` for streams and chunks of up to 64 KiB. Levels 7 to 12
+  are not changed by it.
+
+Leave it off when you need libdeflate's exact output or the smallest size.
+The default levels do more work per level number than klauspost's and write
+4-10% less, so level for level they are slower on small inputs at levels 1
+to 6 (0.63x to 0.96x) and faster at levels 7 to 9 (1.25x to 2.17x); compare
+at equal size, as in the table, or turn the tuning on.
+
+Decompressing blocks of 1, 4 and 16 KiB runs at 105%, 102% and 100-101% of
+libdeflate's speed. `SetSkipIncompressibleMode(flate.SkipFast)` changes
+neither speed nor size on these inputs; it pays on incompressible data.
+Full tables: [BENCHMARKS.md](BENCHMARKS.md#deflate-gzip-and-zlib).
 
 ### Levels are not the same across libraries
 
