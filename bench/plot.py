@@ -274,7 +274,7 @@ def overview(zc, zd, gz, lc, ld, outdir):
         style(ax)
         ax.grid(False, axis="x")
     axes[0].set_ylabel("speed, % of the C library (geometric mean)")
-    axes[0].set_ylim(0, 125)
+    axes[0].set_ylim(0, 140)
     fig.legend(frameon=False, loc="lower center", ncol=4, bbox_to_anchor=(0.5, -0.01))
     fig.suptitle("Speed against the C library each package ports (one core, higher is better)", fontsize=11)
     fig.tight_layout(rect=(0, 0.07, 1, 1))
