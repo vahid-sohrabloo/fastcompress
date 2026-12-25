@@ -28,14 +28,17 @@ go get github.com/vahid-sohrabloo/fastcompress
 ![Every library's speed against fastcompress](bench/img/headline.svg)
 
 - **Faster than every other Go library**, for compression and
-  decompression, in all three formats (two speed ties: klauspost's two
-  fastest DEFLATE levels, whose output is 6-9% larger): at the same output size, klauspost
-  needs about **1.8x our time** to compress zstd and **1.7x** to compress
-  DEFLATE, Go's `compress/flate` about **2.0x**, and pierrec/lz4 about
+  decompression, in all three formats (the closest: klauspost's two
+  fastest DEFLATE levels, 4-5% behind our fastest, with output 6-9% larger): at the same output size, klauspost
+  needs about **1.8x our time** to compress zstd and **1.8x** to compress
+  DEFLATE, Go's `compress/flate` about **2.1x**, and pierrec/lz4 about
   **1.7x**; to decompress, Go's `compress/flate` needs **4.4x** our time,
   klauspost **3.3x** (DEFLATE) and **1.2x** (zstd), pierrec/lz4 **1.2x**.
-- **As fast as C**, with C's exact output: within a few percent of the C
-  library either way (the grey bars).
+- **As fast as C**, with C's exact output: zstd and LZ4 within a few
+  percent of the C library either way, DEFLATE compression about 25% faster
+  than libdeflate (the grey bars). Sorted `uint64` columns (timestamps,
+  ids) decode faster than C on amd64: 1.3x to 1.4x with zstd, 2.3x to 3.9x
+  with LZ4.
 
 Single-threaded, one core, Silesia corpus. Every number, chart and method
 is in **[BENCHMARKS.md](BENCHMARKS.md)**.
@@ -49,11 +52,11 @@ whole with one reused gzip compressor):
 
 | You want | Use | Compared with klauspost | Speed: 4 / 16 / 64 KiB | Output |
 |---|---|---|---|---|
-| The fastest | `SetSmallInputTuning`, level 1 | level 1 | 1.20x / 1.13x / 1.13x | 4.9-5.9% smaller |
-| A middle level, faster | `SetSmallInputTuning`, level 3 | level 3 | 1.37x / 1.34x / 1.26x | 0.6% smaller to 0.5% larger |
-| Their default size, faster | `SetSmallInputTuning`, level 6 | level 6 | 1.34x / 1.29x / 1.33x | 0.1-1.0% smaller |
-| libdeflate's exact bytes | default, level 1 | level 6 (5 at 64 KiB), the same size | 1.5x / 1.8x / 1.8x | 0.1% smaller to 1.1% larger |
-| The smallest output | default, level 9 | level 9 | 1.88x / 2.17x / 2.09x | 2.0-2.5% smaller |
+| The fastest | `SetSmallInputTuning`, level 1 | level 1 | 1.21x / 1.12x / 1.16x | 4.9-5.9% smaller |
+| A middle level, faster | `SetSmallInputTuning`, level 3 | level 3 | 1.37x / 1.33x / 1.26x | 0.6% smaller to 0.5% larger |
+| Their default size, faster | `SetSmallInputTuning`, level 6 | level 6 | 1.31x / 1.32x / 1.32x | 0.1-1.0% smaller |
+| libdeflate's exact bytes | default, level 1 | level 6 (5 at 64 KiB), the same size | 1.5x / 1.9x / 1.8x | 0.1% smaller to 1.1% larger |
+| The smallest output | default, level 9 | level 9 | 2.09x / 2.17x / 2.05x | 2.0-2.5% smaller |
 
 **`SetSmallInputTuning(true)`** is the switch for small payloads. By
 default every level runs libdeflate's match search, which is built to get
@@ -66,8 +69,8 @@ c.SetSmallInputTuning(true)   // once; the Compressor is reused
 out, _ := c.AppendCompress(dst[:0], payload)
 ```
 
-- **Gain:** 1.2x to 2.2x the speed of the same level without it, and 1.13x
-  to 1.47x klauspost's speed at the same level number.
+- **Gain:** 1.1x to 2.1x the speed of the same level without it, and 1.12x
+  to 1.50x klauspost's speed at the same level number.
 - **Cost:** the output is 3-9% larger than without it (about klauspost's
   size or smaller), and it is no longer byte-for-byte libdeflate's. Any
   DEFLATE, gzip or zlib decoder reads it.
@@ -80,7 +83,8 @@ out, _ := c.AppendCompress(dst[:0], payload)
 Leave it off when you need libdeflate's exact output or the smallest size.
 The default levels do more work per level number than klauspost's and write
 4-10% less, so level for level they are slower on small inputs at levels 1
-to 6 (0.63x to 0.96x) and faster at levels 7 to 9 (1.25x to 2.17x); compare
+to 6 (0.67x to 0.98x; even or ahead only at levels 4 and 6 on 4 KiB) and
+faster at levels 7 to 9 (1.23x to 2.17x); compare
 at equal size, as in the table, or turn the tuning on.
 
 Decompressing blocks of 1, 4 and 16 KiB runs at 105%, 102% and 100-101% of
@@ -93,19 +97,19 @@ Full tables: [BENCHMARKS.md](BENCHMARKS.md#deflate-gzip-and-zlib).
 Data that is already compressed (images, video, archives, zstd or gzip
 output) or random gets hardly any smaller, if at all. By default DEFLATE
 still runs libdeflate's full match search over it and then, most of the
-time, stores it, at 110 to 250 MB/s. `SetSkipIncompressibleMode(flate.SkipFast)` finds such data from
+time, stores it, at 110 to 280 MB/s. `SetSkipIncompressibleMode(flate.SkipFast)` finds such data from
 a sample and stores it without the search. On zstd output (gzip, one
 reused `Compressor`, MB/s of input):
 
 | Level | Input | Default | `SkipFast` | klauspost, same level |
 |---|---|---|---|---|
-| 1 | 4 KiB | 250 | 4,730 (19x) | 5,390 |
+| 1 | 4 KiB | 278 | 4,730 (17x) | 5,390 |
 | 1 | 64 KiB | 159 | 14,400 (91x) | 10,200 |
 | 1 | 1 MiB | 149 | 15,500 (104x) | 9,050 |
-| 6 | 4 KiB | 162 | 4,360 (27x) | 1,770 |
+| 6 | 4 KiB | 204 | 4,360 (21x) | 1,770 |
 | 6 | 64 KiB | 123 | 9,590 (78x) | 7,200 |
 | 6 | 1 MiB | 111 | 7,090 (64x) | 6,500 |
-| 9 | 4 KiB | 162 | 1,110 (6.9x) | 114 |
+| 9 | 4 KiB | 204 | 1,110 (5.4x) | 114 |
 | 9 | 64 KiB | 123 | 1,200 (9.8x) | 194 |
 | 9 | 1 MiB | 111 | 1,150 (10x) | 200 |
 
@@ -119,13 +123,17 @@ c.SetSkipIncompressibleMode(flate.SkipFast) // once; the Compressor is reused
 out, _ := c.AppendCompress(dst[:0], payload)
 ```
 
-- **Gain:** 15x to 110x the default speed on data that does not compress at
-  levels 1 to 6, and 6x to 10x at level 9. Against klauspost, which
+- **Gain:** 13x to 110x the default speed on data that does not compress at
+  levels 1 to 6, and 4.7x to 10x at level 9. Against klauspost, which
   skips such data at its levels 1 to 6 only: 1.1x to 2.5x at level 6, 1.4x
   to 1.7x at level 1 from 64 KiB on, 4x to 10x at level 9. The one case
   where klauspost is faster is level 1 on 4 KiB (0.8x to 0.9x).
-- **Compressible data is not touched:** text has the same size and speed
-  with it on. Where text and random data alternate, the output is 1-6%
+- **Compressible data** keeps its size. Its speed is the same at level 1,
+  with `SetSmallInputTuning`, and at levels 5 to 9 from 16 KiB on. Default
+  levels 2 to 9 on inputs under 10,000 bytes run at 0.80x to 0.89x of the
+  speed without it, and levels 2 to 4 at 0.95x to 0.99x on larger inputs:
+  with a skip mode on they do not take the faster paths those cases have
+  without it. Where text and random data alternate, the output is 1-6%
   smaller than the default's and level 1 is 1.3x to 1.75x as fast.
 - **Cost:** it judges from a sample, so data that would compress only a
   little is stored too. Random bytes with a few repeats, which the default
@@ -142,7 +150,8 @@ out, _ := c.AppendCompress(dst[:0], payload)
   measurements it kept the default's size (at most 0.02% more; on other
   mixed data up to 0.6%, see below) and gained less: on zstd output and
   random bytes at level 6, 3x at 64 KiB and 7x at 1 MiB; on gzip output
-  1.6x to 1.8x; nothing at 4 KiB. Choose it when a few percent of
+  1.6x to 1.8x; nothing at 4 KiB, where levels 6 and 9 run at 0.8x to
+  0.9x of the default. Choose it when a few percent of
   size on barely compressible data matter more than speed.
 
 Every row, with levels 1 and 9, more inputs and the cases where it does
@@ -153,24 +162,25 @@ not pay: [BENCHMARKS.md](BENCHMARKS.md#deflate-gzip-and-zlib).
 Our levels are the C libraries' levels, and the same number in another Go
 library does a different amount of work. Our DEFLATE level 6 is
 libdeflate's level 6. It writes about 4% smaller output than level 6 in
-`compress/flate` or klauspost, and it is slower. When you switch, choose the
+`compress/flate` or klauspost, at 0.9x klauspost's speed and 1.1x
+`compress/flate`'s. When you switch, choose the
 level that gives the same output size, not the same number. Each table
 gives our fastest level whose output is the same size or smaller, and how
 fast it is compared with the other library's level (Silesia, one core):
 
 | `compress/flate` or klauspost DEFLATE level | Our level | Speed vs klauspost | Speed vs `compress/flate` |
 |---|---|---|---|
-| 1 to 4 | 1 | 1.0x to 1.5x | 1.2x to 1.9x |
-| 5 | 2 | 1.3x | 1.6x |
-| 6 (their default) | 3 | 1.3x | 1.6x |
-| 7 to 9 | 5 | 1.7x to 6.6x | 1.9x to 7.5x |
+| 1 to 4 | 1 | 1.0x to 1.6x | 1.2x to 1.9x |
+| 5 | 2 | 1.4x | 1.7x |
+| 6 (their default) | 3 | 1.4x | 1.6x |
+| 7 to 9 | 5 | 1.8x to 7.0x | 2.0x to 7.9x |
 
 | klauspost zstd `EncoderLevel` | Our C level (`WithEncoderZstdLevel`) | Speed vs klauspost |
 |---|---|---|
-| `SpeedFastest` | 1 | 1.6x |
+| `SpeedFastest` | 1 | 1.5x |
 | `SpeedDefault` | 3 | 1.3x |
 | `SpeedBetterCompression` | 4 | 1.8x |
-| `SpeedBestCompression` | 8 | 2.3x |
+| `SpeedBestCompression` | 8 | 2.2x |
 
 Our zstd `EncoderLevel`s run C's levels 1, 3, 7 and 11 (see
 [Encoder output](#encoder-output)). They give smaller output than
@@ -498,12 +508,12 @@ suits it, costs up to 20% in time.
 **Opt-in: skipping incompressible data.** libdeflate runs its full match
 search on random or already-compressed data (JPEG, PNG, video, zip, gzip,
 xz, zstd) and then writes stored blocks anyway, so such input compresses at
-about 110-160 MB/s at level 6. `SetSkipIncompressibleMode(flate.SkipSafe)` on a `Compressor`
+about 110-200 MB/s at level 6. `SetSkipIncompressibleMode(flate.SkipSafe)` on a `Compressor`
 or `Writer` (all three packages; off by default) adds a cheap estimate at
 each block (byte histograms and a sampled count of LZ77 repeats) and writes
 the data it deems incompressible as stored blocks without the search:
 several times faster on such data (random bytes at level 6: 7x at 1 MiB,
-3x at 64 KiB, no gain at 4 KiB).
+3x at 64 KiB; at 4 KiB no gain, and 0.8x of the default's speed).
 On already-compressed files the size stayed within 0.04% of libdeflate's
 (JPEG, PNG, gzip, zip, xz, zstd, random bytes). On data that mixes
 compressible and incompressible parts, each skipped run moves the block
