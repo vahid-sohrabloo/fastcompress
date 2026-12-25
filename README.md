@@ -84,9 +84,69 @@ to 6 (0.63x to 0.96x) and faster at levels 7 to 9 (1.25x to 2.17x); compare
 at equal size, as in the table, or turn the tuning on.
 
 Decompressing blocks of 1, 4 and 16 KiB runs at 105%, 102% and 100-101% of
-libdeflate's speed. `SetSkipIncompressibleMode(flate.SkipFast)` changes
-neither speed nor size on these inputs; it pays on incompressible data.
+libdeflate's speed. For payloads that may already be compressed, see
+[Incompressible data](#incompressible-data).
 Full tables: [BENCHMARKS.md](BENCHMARKS.md#deflate-gzip-and-zlib).
+
+### Incompressible data
+
+Data that is already compressed (images, video, archives, zstd or gzip
+output) or random gets hardly any smaller, if at all. By default DEFLATE
+still runs libdeflate's full match search over it and then, most of the
+time, stores it, at 110 to 250 MB/s. `SetSkipIncompressibleMode(flate.SkipFast)` finds such data from
+a sample and stores it without the search. On zstd output (gzip, one
+reused `Compressor`, MB/s of input):
+
+| Level | Input | Default | `SkipFast` | klauspost, same level |
+|---|---|---|---|---|
+| 1 | 4 KiB | 250 | 4,730 (19x) | 5,390 |
+| 1 | 64 KiB | 159 | 14,400 (91x) | 10,200 |
+| 1 | 1 MiB | 149 | 15,500 (104x) | 9,050 |
+| 6 | 4 KiB | 162 | 4,360 (27x) | 1,770 |
+| 6 | 64 KiB | 123 | 9,590 (78x) | 7,200 |
+| 6 | 1 MiB | 111 | 7,090 (64x) | 6,500 |
+| 9 | 4 KiB | 162 | 1,110 (6.9x) | 114 |
+| 9 | 64 KiB | 123 | 1,200 (9.8x) | 194 |
+| 9 | 1 MiB | 111 | 1,150 (10x) | 200 |
+
+The output has the same size in all three columns (stored, 100% of the
+input). Random bytes run within 10% of these speeds with `SkipFast`, gzip
+output at 55% to 100% of them.
+
+```go
+c, _ := gzip.NewCompressor(6)               // also flate and zlib, and their Writers
+c.SetSkipIncompressibleMode(flate.SkipFast) // once; the Compressor is reused
+out, _ := c.AppendCompress(dst[:0], payload)
+```
+
+- **Gain:** 15x to 110x the default speed on data that does not compress at
+  levels 1 to 6, and 6x to 10x at level 9. Against klauspost, which
+  skips such data at its levels 1 to 6 only: 1.1x to 2.5x at level 6, 1.4x
+  to 1.7x at level 1 from 64 KiB on, 4x to 10x at level 9. The one case
+  where klauspost is faster is level 1 on 4 KiB (0.8x to 0.9x).
+- **Compressible data is not touched:** text has the same size and speed
+  with it on. Where text and random data alternate, the output is 1-6%
+  smaller than the default's and level 1 is 1.3x to 1.75x as fast.
+- **Cost:** it judges from a sample, so data that would compress only a
+  little is stored too. Random bytes with a few repeats, which the default
+  gets down to 95-98%, came out 2.6-5.4% larger at levels 1 and 6
+  (klauspost stores them as well), and gzip output 0.1-0.15% larger.
+- **Memory:** about 50 KiB more per compressor.
+- **Scope:** off by default. Where it skips, the output is no longer
+  libdeflate's bytes; any decoder reads it.
+- **With `SetSmallInputTuning`:** the tuned searches already pass
+  incompressible data at 2 to 16 GB/s, so `SkipFast` adds little: 1.1x at
+  level 1 on 4 KiB and nothing above; at level 6 it is 1.8x at 4 KiB and
+  slower from 64 KiB on (0.55x to 0.84x, still 7 GB/s or more).
+- **`SkipSafe`** reads all of the data before it stores any. In these
+  measurements it kept the default's size (at most 0.02% more; on other
+  mixed data up to 0.6%, see below) and gained less: on zstd output and
+  random bytes at level 6, 3x at 64 KiB and 7x at 1 MiB; on gzip output
+  1.6x to 1.8x; nothing at 4 KiB. Choose it when a few percent of
+  size on barely compressible data matter more than speed.
+
+Every row, with levels 1 and 9, more inputs and the cases where it does
+not pay: [BENCHMARKS.md](BENCHMARKS.md#deflate-gzip-and-zlib).
 
 ### Levels are not the same across libraries
 
@@ -438,11 +498,12 @@ suits it, costs up to 20% in time.
 **Opt-in: skipping incompressible data.** libdeflate runs its full match
 search on random or already-compressed data (JPEG, PNG, video, zip, gzip,
 xz, zstd) and then writes stored blocks anyway, so such input compresses at
-about 100 MB/s at level 6. `SetSkipIncompressibleMode(flate.SkipSafe)` on a `Compressor`
+about 110-160 MB/s at level 6. `SetSkipIncompressibleMode(flate.SkipSafe)` on a `Compressor`
 or `Writer` (all three packages; off by default) adds a cheap estimate at
 each block (byte histograms and a sampled count of LZ77 repeats) and writes
 the data it deems incompressible as stored blocks without the search:
-several times faster on such data (random bytes: about 8x at level 6).
+several times faster on such data (random bytes at level 6: 7x at 1 MiB,
+3x at 64 KiB, no gain at 4 KiB).
 On already-compressed files the size stayed within 0.04% of libdeflate's
 (JPEG, PNG, gzip, zip, xz, zstd, random bytes). On data that mixes
 compressible and incompressible parts, each skipped run moves the block
@@ -459,8 +520,9 @@ byte histogram of 512 bytes spread over each 64 KiB and a sparse match
 search, as klauspost/compress's fast levels do, so random or
 already-compressed data costs about as much as copying it out. Against
 klauspost/compress at the same level (gzip, one core, AMD EPYC 9454P), on
-random bytes and gzip output of 4 KiB to 16 MiB it is 1.0-3.0x as fast at
-levels 1-6 (up to 47x where klauspost does not skip the data) and 4-20x at
+random bytes and gzip output of 4 KiB to 16 MiB it is 0.8-3.0x as fast at
+levels 1-6 (below 1.0x only at level 1 on 4 KiB; up to 47x where klauspost
+does not skip the data) and 4-20x at
 levels 7-9, which do not skip in klauspost; on JPEG data of 64 KiB to
 16 MiB, 1.0-43x. Its output is the same size as klauspost's there (stored,
 100% of the input). The price is size on two kinds of data, which it
@@ -468,8 +530,8 @@ stores where `SkipSafe` compresses them:
 random-looking data with repeats spread thinly over it (more of it at
 levels 1-3, which search like klauspost's levels 1-3; from level 4 on the
 search is denser and its output stays within a few points of
-klauspost's), and data that is only a little compressible (JPEG, deflate
-streams: 0.5-2% larger). Compressible data is compressed as with
+klauspost's), and data that is only a little compressible (JPEG: 0.5-2%
+larger; gzip output: 0.1-0.15%). Compressible data is compressed as with
 `SkipSafe`.
 
 ### Assembly

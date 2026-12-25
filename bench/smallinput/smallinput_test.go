@@ -4,8 +4,9 @@
 // Close) at levels 1 to 9 against fastcompress gzip.Compressor at levels
 // 1..9, and at levels 1..6 with SetSmallInputTuning on. SMALLINPUT_SKIPFAST=1
 // adds the fastcompress runs again with SetSkipIncompressibleMode(SkipFast)
-// (suffix _skipfast). Besides MB/s (of input) each result reports pct_size,
-// the total output size in percent of the input.
+// (suffix _skipfast), SMALLINPUT_SKIPSAFE=1 with SkipSafe (suffix
+// _skipsafe). Besides MB/s (of input) each result reports pct_size, the
+// total output size in percent of the input.
 //
 //	SMALLINPUT_CORPUS=/path/to/buckets go test -bench . -count 10
 package smallinput
@@ -65,9 +66,12 @@ func compressors(tb testing.TB) (names []string, fns map[string]compressFunc) {
 			return buf.Bytes()
 		}
 	}
-	skips := []bool{false}
+	skips := []flate.SkipMode{flate.SkipOff}
 	if os.Getenv("SMALLINPUT_SKIPFAST") == "1" {
-		skips = append(skips, true)
+		skips = append(skips, flate.SkipFast)
+	}
+	if os.Getenv("SMALLINPUT_SKIPSAFE") == "1" {
+		skips = append(skips, flate.SkipSafe)
 	}
 	for _, skip := range skips {
 		for l := 1; l <= 9; l++ {
@@ -84,9 +88,12 @@ func compressors(tb testing.TB) (names []string, fns map[string]compressFunc) {
 				if on {
 					name += "_small"
 				}
-				if skip {
-					c.SetSkipIncompressibleMode(flate.SkipFast)
+				c.SetSkipIncompressibleMode(skip)
+				switch skip {
+				case flate.SkipFast:
 					name += "_skipfast"
+				case flate.SkipSafe:
+					name += "_skipsafe"
 				}
 				dst := make([]byte, 0, 256<<10)
 				names = append(names, name)
