@@ -212,6 +212,8 @@ reload2Done:
 	SUBQ PREFIX(SP), CX
 	CMPQ DX, CX          // uint(offset) > uint(oLitEnd - prefixStart)
 	JHI  extPath
+	CMPQ DX, $16
+	JCS  shortOffset
 
 	// Copy literals: copy16, then wildcopy(op+16, litPtr+16, litLength-16).
 	MOVOU (R12), X0
@@ -239,13 +241,11 @@ litDone:
 	MOVQ AX, R11         // op = oLitEnd
 	ADDQ SI, R12         // litPtr = iLitEnd
 
-matchCopy:
 	// Copy match.
 	MOVQ R11, AX
 	SUBQ DX, AX          // match = oLitEnd - offset
-	CMPQ DX, $16
-	JCS  matchShort
 
+matchWild:
 	// offset >= WILDCOPY_VECLEN: wildcopy(op, match, matchLength, noOverlap).
 	MOVOU (AX), X0
 	MOVOU X0, (R11)
@@ -265,6 +265,13 @@ matchLoop:
 	CMPQ  CX, BP
 	JCS   matchLoop
 	JMP   seqDone
+
+matchCopy:
+	// Copy match (after the extDict part of a match).
+	MOVQ R11, AX
+	SUBQ DX, AX          // match = oLitEnd - offset
+	CMPQ DX, $16
+	JCC  matchWild
 
 matchShort:
 	// overlapCopy8(out, op, match, offset).
@@ -291,6 +298,68 @@ matchShort:
 	MOVBQZX BP, BP
 	SUBQ BP, AX          // match -= dec64table[offset]
 	JMP  matchShortRest
+
+shortOffset:
+	// offset < 16. A load that follows a store it overlaps only in part
+	// waits for that store to retire, which costs more than the rest of
+	// the sequence on integer columns (litLength 1, matchLength 7, offset
+	// 8: the match's copy8 reads the literal just stored and 7 bytes of
+	// the previous match). So with 8 <= offset and litLength <= offset
+	// (one copy16 of literals), the 8 bytes at match are loaded before the
+	// literals are stored, and those among them that the literals' copy16
+	// then overwrites (from byte offset - litLength on) are taken from
+	// the literals: the value ZSTD_copy8 reads after the literals' store.
+	CMPQ   DX, $8
+	JCS    shortLit
+	CMPQ   DX, SI
+	JCS    shortLit
+	MOVQ   AX, CX
+	SUBQ   DX, CX        // match
+	MOVQ   (CX), BP
+	MOVOU  (R12), X0
+	MOVOU  X0, (R11)
+	MOVQ   AX, R11       // op = oLitEnd
+	ADDQ   SI, R12       // litPtr = iLitEnd
+	MOVQ   CX, AX
+	SUBQ   SI, DX        // k = offset - litLength: bytes of the match below the literals
+	SHLQ   $2, DX
+	MOVQ   X0, CX        // the first 8 literal bytes stored
+	SHLXQ  DX, CX, CX    // << 8k in two shifts of 4k < 64: zero when k >= 8
+	SHLXQ  DX, CX, CX
+	ADDQ   DX, DX
+	BZHIQ  DX, BP, BP    // the first k bytes (all when k >= 8)
+	ORQ    CX, BP
+	MOVQ   BP, (R11)     // ZSTD_copy8
+	JMP    matchShortRest
+
+shortLit:
+	// Copy literals as above, then the match with offset < 16.
+	MOVOU (R12), X0
+	MOVOU X0, (R11)
+	CMPQ  SI, $16
+	JLS   shortLitDone
+	MOVOU 16(R12), X0
+	MOVOU X0, 16(R11)
+	CMPQ  SI, $32
+	JLS   shortLitDone
+	LEAQ  32(R11), CX
+	LEAQ  32(R12), BP
+
+shortLitLoop:
+	MOVOU (BP), X0
+	MOVOU X0, (CX)
+	MOVOU 16(BP), X0
+	MOVOU X0, 16(CX)
+	ADDQ  $32, CX
+	ADDQ  $32, BP
+	CMPQ  CX, AX
+	JCS   shortLitLoop
+
+shortLitDone:
+	MOVQ AX, R11         // op = oLitEnd
+	ADDQ SI, R12         // litPtr = iLitEnd
+	SUBQ DX, AX          // match = oLitEnd - offset
+	JMP  matchShort
 
 matchCopy8:
 	MOVQ (AX), CX        // ZSTD_copy8

@@ -236,6 +236,9 @@
 //     The compare is unsigned: it bounds match only because
 //     prefixStart <= op <= oLitEnd (precondition), so oLitEnd - prefixStart
 //     does not wrap.
+//     The first 8 bytes of a match with 8 <= offset < 16 and litLength <=
+//     offset are read before the literals are written: at match, below
+//     oLitEnd <= oend - 32.
 // (6e) extDict reads: offset > oLitEnd - prefixStart (unsigned) leaves
 //     d = offset - (oLitEnd - prefixStart) >= 1, and the path runs only with
 //     d <= extLen; it reads n = min(d, matchLength) <= d bytes from
