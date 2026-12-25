@@ -91,9 +91,9 @@ Full tables: [BENCHMARKS.md](BENCHMARKS.md#deflate-gzip-and-zlib).
 ### Incompressible data
 
 Data that is already compressed (images, video, archives, zstd or gzip
-output) or random cannot get smaller. By default DEFLATE still runs
-libdeflate's full match search over it and then stores it, at 110 to
-250 MB/s. `SetSkipIncompressibleMode(flate.SkipFast)` finds such data from
+output) or random gets hardly any smaller, if at all. By default DEFLATE
+still runs libdeflate's full match search over it and then, most of the
+time, stores it, at 110 to 250 MB/s. `SetSkipIncompressibleMode(flate.SkipFast)` finds such data from
 a sample and stores it without the search. On zstd output (gzip, one
 reused `Compressor`, MB/s of input):
 
@@ -138,9 +138,11 @@ out, _ := c.AppendCompress(dst[:0], payload)
   incompressible data at 2 to 16 GB/s, so `SkipFast` adds little: 1.1x at
   level 1 on 4 KiB and nothing above; at level 6 it is 1.8x at 4 KiB and
   slower from 64 KiB on (0.55x to 0.84x, still 7 GB/s or more).
-- **`SkipSafe`** reads all of the data before it stores any. It keeps the
-  default's size everywhere (at most 0.02% more) and gains less: 3x at
-  64 KiB, 7x at 1 MiB, nothing at 4 KiB. Choose it when a few percent of
+- **`SkipSafe`** reads all of the data before it stores any. In these
+  measurements it kept the default's size (at most 0.02% more; on other
+  mixed data up to 0.6%, see below) and gained less: on zstd output and
+  random bytes at level 6, 3x at 64 KiB and 7x at 1 MiB; on gzip output
+  1.6x to 1.8x; nothing at 4 KiB. Choose it when a few percent of
   size on barely compressible data matter more than speed.
 
 Every row, with levels 1 and 9, more inputs and the cases where it does
