@@ -1337,6 +1337,19 @@ dn: \
 // searches at rowp-120(SP). Same preconditions and accesses as lazyLoopAsm,
 // with the matchfinder accesses of HCRSEARCH.
 TEXT ·lazyRowLoopAsm(SB), NOSPLIT, $120-64
+	// The body starts 32 bytes past a 64-byte boundary (PCALIGN $64 also
+	// aligns the function to 64), where it was measured. Left to the linker,
+	// the function starts at a 64-byte boundary as often as not, which costs
+	// levels 5 to 9 2 to 5% on compressible inputs of 10000 bytes or more. The
+	// padding is jumped over.
+	JMP  lrbody
+	PCALIGN $64
+	LONG $0x90909090; LONG $0x90909090
+	LONG $0x90909090; LONG $0x90909090
+	LONG $0x90909090; LONG $0x90909090
+	LONG $0x90909090; LONG $0x90909090
+
+lrbody:
 #include "hc_lazy_row_loop_amd64.h"
 
 // lazyRowLoopBiasAsm is lazyRowLoopAsm for a biased run, as lazyLoopBiasAsm
@@ -1349,6 +1362,16 @@ TEXT ·lazyRowLoopAsm(SB), NOSPLIT, $120-64
 #define LOBSLIT
 #define LOBSMATCH
 TEXT ·lazyRowLoopBiasAsm(SB), NOSPLIT, $128-64
+	// body 32 bytes past a 64-byte boundary, as above (a function start 32
+	// bytes past one costs 2% on 4 KiB inputs)
+	JMP  lrbbody
+	PCALIGN $64
+	LONG $0x90909090; LONG $0x90909090
+	LONG $0x90909090; LONG $0x90909090
+	LONG $0x90909090; LONG $0x90909090
+	LONG $0x90909090; LONG $0x90909090
+
+lrbbody:
 #include "hc_lazy_row_loop_amd64.h"
 #undef HCBIAS
 #undef HCCUT

@@ -33,9 +33,18 @@
 // out-of-range entries; the tests that compare the tables with libdeflate's
 // run with keepMatchfinder, which keeps hash3.)
 //
-// A biased run (matchfinder_bias.go) is a single block, so it never
-// rebuilds; the entries it leaves in hash3_tab are older ones, below its
-// bias.
+// With the incompressible-data shortcut (incompressible.go) the same holds.
+// Of a stored run only the last MATCHFINDER_WINDOW_SIZE positions are ever
+// inserted (skipRun, into hash3_tab too, each under its own hash), and the
+// earlier ones are out of range for every later search, so a node of
+// hash3_tab out of range still means that no position in range starts with
+// the same 3 bytes. A rebuild inserts the last MATCHFINDER_WINDOW_SIZE
+// positions before its end, all of which a run with hash3 has inserted
+// (those of a stored run a second time, to the same effect).
+//
+// A biased run (matchfinder_bias.go) has a single compressed block, so it
+// never rebuilds; the entries it leaves in hash3_tab are older ones, below
+// its bias.
 
 package deflate
 
@@ -43,11 +52,10 @@ import "encoding/binary"
 
 // hcNoH3 reports whether the greedy compressor may leave hash3 out of the
 // blocks that do not need it: only with the assembly loops that have the
-// variant, without history (CompressChunk) and without the
-// incompressible-data shortcut, whose matchfinder calls are in Go; and not
-// for an input in whose first 4 bytes hash4 is 0 (see above).
+// variant and without history (CompressChunk); and not for an input in
+// whose first 4 bytes hash4 is 0 (see above).
 func (c *Compressor) hcNoH3(in []byte) bool {
-	return hcNoH3Asm && c.histLen == 0 && !c.skipIncompressible && !c.keepMatchfinder &&
+	return hcNoH3Asm && c.histLen == 0 && !c.keepMatchfinder &&
 		(len(in) < 4 || lzHash(loadLE32(in, 0), hcMatchfinderHash4Order) != 0)
 }
 
