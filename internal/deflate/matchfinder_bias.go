@@ -31,8 +31,9 @@ package deflate
 
 // hcBiasMax: inputs of at most this many bytes are run biased (three or
 // more runs per init). It is the longest input that is always a single
-// block (should_end_block needs MIN_BLOCK_LENGTH bytes on both sides), so
-// the biased loops gather no block split statistics; and the lazy
+// block (should_end_block needs MIN_BLOCK_LENGTH bytes on both sides; with
+// the incompressible-data shortcut, a block and a stored rest), so the
+// biased loops gather no block split statistics; and the lazy
 // compressors recalculate the minimum match length, in Go, only after 10000
 // bytes (a biased run must not leave the assembly loop: the Go searches have
 // the cutoff of C). Above it the init is a few percent of a run at most.
@@ -40,12 +41,24 @@ const hcBiasMax = 2*minBlockLength - 1
 
 const _ = uint(10000 - 1 - hcBiasMax)
 
+// With the incompressible-data shortcut on, a biased run relies on a stored
+// run reaching the end of so short an input (see hcBiased).
+const (
+	_ = uint(skipFastPiece + minBlockLength - 1 - hcBiasMax)
+	_ = uint(skipSegmentLen - 1 - hcBiasMax)
+)
+
 // hcBiased reports whether a run over n bytes can be biased: only with the
-// assembly loops that have the biased cutoff, without history (CompressChunk)
-// and without the incompressible-data shortcut, whose matchfinder calls are
-// in Go.
+// assembly loops that have the biased cutoff and without history
+// (CompressChunk). The incompressible-data shortcut (incompressible.go)
+// does not prevent it: in so short an input a run it stores reaches the end
+// of the input (SkipSafe finds none in fewer than skipSegmentLen bytes; a
+// rest of fewer than skipFastPiece + MIN_BLOCK_LENGTH bytes is one piece
+// for SkipFast, stored whole or not at all), so it only ends the block
+// before it early, and the matchfinder is not continued after it (skipRun,
+// in Go; it would only insert positions, which needs no cutoff).
 func (c *Compressor) hcBiased(n int) bool {
-	return hcBiasAsm && n <= hcBiasMax && c.histLen == 0 && !c.skipIncompressible && !c.keepMatchfinder
+	return hcBiasAsm && n <= hcBiasMax && c.histLen == 0 && !c.keepMatchfinder
 }
 
 // hcBiasStart returns the bias of a run over n bytes (n <= hcBiasMax) on

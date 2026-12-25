@@ -137,7 +137,7 @@ func TestSparseClearReuseMatchesFresh(t *testing.T) {
 						}
 						// (With the assembly loops, levels 2..9 run small
 						// inputs biased instead, matchfinder_bias.go.)
-						if cleanRuns == 0 && !(hcBiasAsm && asm && reused.pg != nil && !skip) {
+						if cleanRuns == 0 && !(hcBiasAsm && asm && reused.pg != nil) {
 							t.Fatal("no run used the sparse reset")
 						}
 					})

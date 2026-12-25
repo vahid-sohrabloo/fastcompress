@@ -58,7 +58,7 @@ import "encoding/binary"
 // exactness: a slide only rebases entries in buckets the reset covers
 // anyway. (Where the assembly loops have biased variants,
 // matchfinder_bias.go, levels 2..9 use the sparse reset only for runs that
-// are not biased: with a history or the incompressible-data shortcut.)
+// are not biased: with a history.)
 const (
 	htSparseClearMax = 4 << 10
 	hcSparseClearMax = 2560
