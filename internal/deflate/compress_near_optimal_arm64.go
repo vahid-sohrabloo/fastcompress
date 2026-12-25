@@ -66,3 +66,11 @@ const (
 //
 //go:noescape
 func minCostPathAsm(ns *nearOptimalState, slotFull *[deflateMaxMatchOffset + 1]uint8, cur, cp, stop int) int
+
+// useMinCostPathAVX2 is false: minCostPathAVX2 is amd64 only.
+const useMinCostPathAVX2 = false
+
+// minCostPathAVX2 is never called (useMinCostPathAVX2 is false).
+func minCostPathAVX2(*nearOptimalState, *[deflateMaxMatchOffset + 1]uint8, int, int, int) int {
+	return 0
+}

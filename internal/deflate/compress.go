@@ -82,6 +82,10 @@ type compressorState struct {
 	// (compress_near_optimal.go). C: p.n
 	pnState *nearOptimalState
 
+	// Not in C: whether findMinCostPath walks the current block with
+	// minCostPathAVX2 (set per block by optimizeAndFlushBlock).
+	minCostPathAVX2 bool
+
 	// Data for fastest parsing, level 1 only (compress_fastest.go). C: p.f
 	pf *fastestState
 

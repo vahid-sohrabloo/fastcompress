@@ -69,6 +69,15 @@
 // * The read-only tables deflateLengthSlot[4..258], deflateOffsetSlot[0..255].
 // * st (read, written) and the 24-byte frame.
 TEXT ·fsLoopAsm(SB), NOSPLIT, $24-56
+	// The body starts 8 bytes past a 64-byte boundary (PCALIGN $64 also
+	// aligns the function to 64), where it was measured. Left to the linker,
+	// it moves by 32 bytes when earlier code of the package changes size,
+	// which costs 1 to 2%. The padding is jumped over.
+	JMP  fsbody
+	PCALIGN $64
+	LONG $0x90909090; LONG $0x90909090
+
+fsbody:
 #define FSSKIPLOG 5
 #define FSHASH(r) FSHASH4(r)
 #include "compress_fastest_small_loop_amd64.h"
@@ -78,6 +87,16 @@ TEXT ·fsLoopAsm(SB), NOSPLIT, $24-56
 //
 // fsLoopAsm with the hash of 6 bytes (inputs above smallInputMax).
 TEXT ·fsLoop6Asm(SB), NOSPLIT, $24-56
+	// body 40 bytes past a 64-byte boundary, as above
+	JMP  fs6body
+	PCALIGN $64
+	LONG $0x90909090; LONG $0x90909090
+	LONG $0x90909090; LONG $0x90909090
+	LONG $0x90909090; LONG $0x90909090
+	LONG $0x90909090; LONG $0x90909090
+	LONG $0x90909090; LONG $0x90909090
+
+fs6body:
 	MOVQ $227718039650203, AX
 	MOVQ AX, mulk-24(SP)
 #define FSHASH(r) FSHASH6(r)

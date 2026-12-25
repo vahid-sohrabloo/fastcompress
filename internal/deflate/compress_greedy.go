@@ -38,6 +38,11 @@ type greedyState struct {
 	rowMf *hcRowMatchfinder
 	rows  bool
 
+	// Not in C (matchfinder_bias.go): every hash table entry of hcMf is
+	// below MATCHFINDER_WINDOW_SIZE - hcLeft (0: they may be anything);
+	// rowLeft is the same for rowMf.
+	hcLeft, rowLeft int
+
 	// Not in C: the table of deflateCompressFast2 and its base.
 	f2Tab  *[1 << f2Order]uint32
 	f2Base uint32
@@ -238,16 +243,36 @@ func deflateCompressGreedy(c *Compressor, in []byte, os *outputBitstream) {
 	// initOrder leaves the entries past 1 << b3 / 1 << b4 as they were, so
 	// the run does not start from fully clean tables.
 	startClean := pg.mfClean
-	if !startClean {
-		if b4 == hcMatchfinderHash4Order {
+	// not in C (matchfinder_bias.go): a small input is run biased, mostly
+	// without an init; no sparse reset follows it (runClean false).
+	biased := asmLoop && b4 == hcMatchfinderHash4Order && c.hcBiased(inEnd)
+	if biased {
+		if startClean {
+			pg.hcLeft = matchfinderWindowSize
+		}
+		bias, init := hcBiasStart(&pg.hcLeft, inEnd)
+		if init {
 			mf.init()
-			startClean = true
-		} else {
-			mf.initOrder(b3, b4)
+		}
+		inCurBase = -bias
+		startClean = false
+	} else {
+		pg.hcLeft = 0
+		if !startClean {
+			if b4 == hcMatchfinderHash4Order {
+				mf.init()
+				startClean = true
+			} else {
+				mf.initOrder(b3, b4)
+			}
 		}
 	}
 	pg.mfClean = false
 	pg.runB3, pg.runB4, pg.runClean = b3, b4, startClean
+	// not in C (hc_nohash3.go): whether blocks may run without hash3, and
+	// the position from which it was left out (-1: hash3_tab is up to date).
+	noH3 := asmLoop && b4 == hcMatchfinderHash4Order && c.hcNoH3(in)
+	h3From := -1
 	// deviation from C: CompressChunk's history in[:c.histLen] is run
 	// through the matchfinder (not output), so matches may reach into it.
 	// (Through copies: taking the address of inCurBase or of the hashes
@@ -289,6 +314,17 @@ func deflateCompressGreedy(c *Compressor, in []byte, os *outputBitstream) {
 		stats.init()
 		c.beginSequences(&seqs[seq])
 		minLen := calculateMinMatchLen(in[inNext:inMaxBlockEnd], maxSearchDepth)
+		// not in C (hc_nohash3.go): a block with min_len >= 4 runs
+		// without hash3; the first block after such blocks that needs
+		// it inserts the positions passed since h3From.
+		if noH3 && minLen >= 4 {
+			if h3From < 0 {
+				h3From = inNext
+			}
+		} else if h3From >= 0 {
+			nextHash3 = mf.rebuildHash3(in, inCurBase, h3From, inNext, nextHash3)
+			h3From = -1
+		}
 		for {
 			if asmLoop {
 				// The loop below in assembly, to the end of the input
@@ -299,7 +335,16 @@ func deflateCompressGreedy(c *Compressor, in []byte, os *outputBitstream) {
 				st := greedyLoopState{inNext: inNext, inCurBase: inCurBase, inBlockBegin: inBlockBegin,
 					inMaxBlockEnd: inMaxBlockEnd, seq: seq, nextHash3: nextHash3, nextHash4: nextHash4,
 					minLen: minLen, niceLen: niceLen, maxSearchDepth: maxSearchDepth}
-				runGreedyLoopAsm(b4, pg, &c.freqs, stats, in, &st)
+				switch {
+				case biased && h3From >= 0:
+					greedyLoopBiasNoH3Asm(pg, &c.freqs, stats, in, &st)
+				case biased:
+					greedyLoopBiasAsm(pg, &c.freqs, stats, in, &st)
+				case h3From >= 0:
+					greedyLoopNoH3Asm(pg, &c.freqs, stats, in, &st)
+				default:
+					runGreedyLoopAsm(b4, pg, &c.freqs, stats, in, &st)
+				}
 				inNext, inCurBase, seq, nextHash3, nextHash4 = st.inNext, st.inCurBase, st.seq, st.nextHash3,
 					st.nextHash4
 				if inNext >= inMaxBlockEnd || seq >= seqStoreLength ||

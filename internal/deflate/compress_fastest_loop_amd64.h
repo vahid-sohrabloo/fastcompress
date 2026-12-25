@@ -19,6 +19,7 @@
 	MOVQ CX, blockend-8(SP)
 	MOVQ 24(AX), R8
 	LEAQ SEQ_OFF(DI)(R8*8), R8
+	MOVL (R8), BP             // seq->litrunlen_and_length (the length is 0)
 	LEAQ SEQ_END(DI), CX
 	MOVQ CX, seqend-16(SP)
 	MOVL 32(AX), R10
@@ -212,11 +213,12 @@ match:
 	INCL    FREQ_OFF(R9)(R12*4) // offset[offset_slot]++
 	MOVL    SI, R15
 	SHLL    $23, R15
-	ORL     R15, (R8)         // litrunlen_and_length |= length << SEQ_LENGTH_SHIFT
+	ORL     BP, R15
+	MOVL    R15, (R8)         // litrunlen_and_length |= length << SEQ_LENGTH_SHIFT
 	MOVW    AX, 4(R8)
 	MOVW    R12, 6(R8)
 	ADDQ    $8, R8            // seq++
-	MOVL    $0, (R8)          // seq->litrunlen_and_length = 0
+	XORL    BP, BP            // seq->litrunlen_and_length = 0
 
 	// ht_matchfinder_skip_bytes(in_next + 1, length - 1)
 	LEAQ 5(BX)(SI*1), CX
@@ -257,7 +259,7 @@ literal:
 	// deflate_choose_literal(c, *in_next++, false, seq)
 	MOVBLZX (BX), AX
 	INCL    (R9)(AX*4)
-	INCL    (R8)
+	INCL    BP
 	INCQ    BX
 
 endcheck:
@@ -268,6 +270,7 @@ endcheck:
 	JB   step
 
 done:
+	MOVL BP, (R8)
 	MOVQ in_base+16(FP), SI
 	MOVQ st+40(FP), AX
 	SUBQ SI, BX

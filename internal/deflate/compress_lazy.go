@@ -87,18 +87,43 @@ func deflateCompressLazyGeneric(c *Compressor, in []byte, os *outputBitstream, l
 		pg.rowMf = new(hcRowMatchfinder)
 	}
 
-	// not in C: clean means the tables are as init leaves them
-	if !pg.mfClean || rows != pg.rows {
-		if rows {
+	// not in C (matchfinder_bias.go): a small input is run biased, mostly
+	// without an init; no sparse reset follows it (runClean false).
+	biased := useLazyLoopAsm && c.hcBiased(inEnd)
+	if biased && rows {
+		bias, init := hcBiasStart(&pg.rowLeft, inEnd)
+		if init {
 			pg.rowMf.init()
-		} else {
+		}
+		inCurBase = -bias
+	} else if biased {
+		if pg.mfClean {
+			pg.hcLeft = matchfinderWindowSize
+		}
+		bias, init := hcBiasStart(&pg.hcLeft, inEnd)
+		if init {
 			mf.init()
+		}
+		inCurBase = -bias
+	} else {
+		if rows {
+			pg.rowLeft = 0
+		} else {
+			pg.hcLeft = 0
+		}
+		// not in C: clean means the tables are as init leaves them
+		if !pg.mfClean || rows != pg.rows {
+			if rows {
+				pg.rowMf.init()
+			} else {
+				mf.init()
+			}
 		}
 	}
 	pg.mfClean = false
 	pg.rows = rows
 	// not in C (matchfinder_clear.go): the full orders, from clean tables
-	pg.runB3, pg.runB4, pg.runClean = hcMatchfinderHash3Order, hcMatchfinderHash4Order, true
+	pg.runB3, pg.runB4, pg.runClean = hcMatchfinderHash3Order, hcMatchfinderHash4Order, !biased
 	// deviation from C: CompressChunk's history in[:c.histLen] is run
 	// through the matchfinder (not output), so matches may reach into it.
 	if c.histLen > 0 && inEnd-c.histLen >= 5 {
@@ -158,7 +183,11 @@ func deflateCompressLazyGeneric(c *Compressor, in []byte, os *outputBitstream, l
 					inMaxBlockEnd: inMaxBlockEnd, nextRecalcMinLen: nextRecalcMinLen, seq: seq,
 					nextHash3: nextHashes[0], nextHash4: nextHashes[1], minLen: minLen, maxLen: maxLen,
 					niceLen: niceLen, maxSearchDepth: maxSearchDepth, lazy2: b2u(lazy2)}
-				if rows {
+				if biased && rows {
+					lazyRowLoopBiasAsm(pg, pg.rowMf, &c.freqs, stats, in, &st)
+				} else if biased {
+					lazyLoopBiasAsm(pg, &c.freqs, stats, in, &st)
+				} else if rows {
 					lazyRowLoopAsm(pg, pg.rowMf, &c.freqs, stats, in, &st)
 				} else {
 					lazyLoopAsm(pg, &c.freqs, stats, in, &st)

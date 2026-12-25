@@ -128,6 +128,19 @@ slow: \
 // * The 8-byte frame: bend-8(SP) = &block[len(block)-4].
 // port of deflate_flush_block (output of the sequences list, with WRITE_MATCH)
 TEXT ·writeSequencesAsm(SB), NOSPLIT, $8-80
+	// The body starts 40 bytes past a 64-byte boundary (PCALIGN $64 also
+	// aligns the function to 64), where it was measured. Left to the linker,
+	// it moves by 32 bytes when earlier code of the package changes size,
+	// which costs 1 to 2%. The padding is jumped over.
+	JMP  wsbody
+	PCALIGN $64
+	LONG $0x90909090; LONG $0x90909090
+	LONG $0x90909090; LONG $0x90909090
+	LONG $0x90909090; LONG $0x90909090
+	LONG $0x90909090; LONG $0x90909090
+	LONG $0x90909090; LONG $0x90909090
+
+wsbody:
 	MOVQ r+0(FP), DX
 	MOVQ out_base+8(FP), DI
 	MOVQ codes+32(FP), R9

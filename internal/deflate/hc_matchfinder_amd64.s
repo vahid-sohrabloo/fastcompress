@@ -71,6 +71,38 @@
 #define HC3ORD 15
 #define HC4ORD 16
 
+// HCCUT sets the cutoff (R15) of a search at cur_pos (CX): HCCUTWIN, cur_pos -
+// MATCHFINDER_WINDOW_SIZE as a sign-extended mf_pos_t. The biased loops
+// (matchfinder_bias.go) redefine it.
+#define HCCUTWIN \
+	LEAL    -0x8000(CX), R15; \
+	MOVWQSX R15, R15
+#define HCCUT HCCUTWIN
+
+// The hash3 parts of a search: the load of the bucket's node (R14), the
+// store of cur_pos, the next hash (R11, from the bytes in CX) in two parts,
+// its prefetch, and the exit when the node is out of range. The loops
+// without hash3 (hc_nohash3.go) are built with them empty and HC3ON
+// undefined (hc_nohash3_amd64.h; hc_hash3_amd64.h defines them again).
+#define HC3LOAD1 MOVWQSX (DI)(R11*2), R14
+#define HC3STORE1 MOVW CX, (DI)(R11*2)
+#define HC3HASHA1 \
+	MOVL    CX, R11; \
+	ANDL    $0xFFFFFF, R11; \
+	IMUL3L  $0x1E35A7BD, R11, R11
+#define HC3HASHB1 SHRL $(32-HC3ORD), R11
+#define HC3PREF1 PREFETCHT0 (DI)(R11*2)
+#define HC3GATE1(ot) \
+	CMPQ R14, R15; \
+	JLE  ot
+#define HC3LOAD HC3LOAD1
+#define HC3STORE HC3STORE1
+#define HC3HASHA HC3HASHA1
+#define HC3HASHB HC3HASHB1
+#define HC3PREF HC3PREF1
+#define HC3GATE(ot) HC3GATE1(ot)
+#define HC3ON
+
 // HCSEARCH(ML, NL, ns, sl, c4, l4, hv, nb, l5, n5, cd, e8, e1, d24, d16, d8,
 // dd, ed, rl, ot): hc_matchfinder_longest_match written in where it is used (as
 // gcc forceinlines it), with the registers listed above except that
@@ -123,29 +155,25 @@ sl: \
 	XORL   CX, CX; \
 ns: \
 	MOVQ    BX, R8; \
-	LEAL    -0x8000(CX), R15; \
-	MOVWQSX R15, R15; \
+	HCCUT; \
 	CMPL    ML, $5; \
 	JB      ot; \
-	MOVWQSX (DI)(R11*2), R14; \
+	HC3LOAD; \
 	MOVWQSX HASH4_OFF(DI)(BP*2), AX; \
-	MOVW    CX, (DI)(R11*2); \
+	HC3STORE; \
 	MOVW    CX, HASH4_OFF(DI)(BP*2); \
 	ANDL    $0x7FFF, CX; \
 	MOVW    AX, NEXT_OFF(DI)(CX*2); \
 	MOVL    1(BX), CX; \
-	MOVL    CX, R11; \
-	ANDL    $0xFFFFFF, R11; \
-	IMUL3L  $0x1E35A7BD, R11, R11; \
+	HC3HASHA; \
 	IMUL3L  $0x1E35A7BD, CX, BP; \
-	SHRL    $(32-HC3ORD), R11; \
+	HC3HASHB; \
 	SHRL    $(32-HC4ORD), BP; \
-	PREFETCHT0 (DI)(R11*2); \
+	HC3PREF; \
 	PREFETCHT0 HASH4_OFF(DI)(BP*2); \
 	CMPL R10, $4; \
 	JAE  hv; \
-	CMPQ R14, R15; \
-	JLE  ot; \
+	HC3GATE(ot); \
 	MOVL (BX), SI; \
 	CMPL R10, $3; \
 	JAE  c4; \
@@ -300,27 +328,23 @@ sl: \
 	XORL   CX, CX; \
 ns: \
 	MOVQ    BX, R8; \
-	LEAL    -0x8000(CX), R15; \
-	MOVWQSX R15, R15; \
-	MOVWQSX (DI)(R11*2), R14; \
+	HCCUT; \
+	HC3LOAD; \
 	MOVWQSX HASH4_OFF(DI)(BP*2), AX; \
-	MOVW    CX, (DI)(R11*2); \
+	HC3STORE; \
 	MOVW    CX, HASH4_OFF(DI)(BP*2); \
 	ANDL    $0x7FFF, CX; \
 	MOVW    AX, NEXT_OFF(DI)(CX*2); \
 	MOVL    1(BX), CX; \
-	MOVL    CX, R11; \
-	ANDL    $0xFFFFFF, R11; \
-	IMUL3L  $0x1E35A7BD, R11, R11; \
+	HC3HASHA; \
 	IMUL3L  $0x1E35A7BD, CX, BP; \
-	SHRL    $(32-HC3ORD), R11; \
+	HC3HASHB; \
 	SHRL    $(32-HC4ORD), BP; \
-	PREFETCHT0 (DI)(R11*2); \
+	HC3PREF; \
 	PREFETCHT0 HASH4_OFF(DI)(BP*2); \
 	CMPL R10, $4; \
 	JAE  hv; \
-	CMPQ R14, R15; \
-	JLE  ot; \
+	HC3GATE(ot); \
 	MOVL (BX), SI; \
 	CMPL R10, $3; \
 	JAE  c4; \
@@ -624,6 +648,40 @@ lbl: \
 // C: deflate_compress_greedy (the inner loop of a block)
 TEXT ·greedyLoopAsm(SB), NOSPLIT, $96-56
 #include "hc_greedy_loop_amd64.h"
+
+// greedyLoopNoH3Asm is greedyLoopAsm without hash3 (hc_nohash3.go): for a
+// block with a minimum match length of 4 or more, where hash3_tab is not
+// read, written or prefetched and st.nextHash3 is left as it is.
+#include "hc_nohash3_amd64.h"
+TEXT ·greedyLoopNoH3Asm(SB), NOSPLIT, $96-56
+#include "hc_greedy_loop_amd64.h"
+#include "hc_hash3_amd64.h"
+
+// greedyLoopBiasAsm is greedyLoopAsm for a biased run (matchfinder_bias.go):
+// the cutoff is the same at every position, the bias - 1 (-st.inCurBase - 1,
+// kept in the frame), so the hash table entries below the bias, left by
+// earlier runs, are out of range like MATCHFINDER_INITVAL. cur_pos stays
+// below MATCHFINDER_WINDOW_SIZE: the window never slides. The input is too
+// short for a block split (hcBiasMax), so no block split statistics are
+// gathered (NOBLOCKSPLIT). greedyLoopBiasNoH3Asm is the same without hash3.
+// BOUNDS: those of greedyLoopAsm with st.inCurBase = -bias, 0 <= bias and
+// bias + len(in) <= 32768: cur_pos = bias + in_next < 32768 at every
+// insertion; in_cur_base (R13) is below the input and is only added to nodes
+// above the cutoff, bias + p for a position p of this run.
+#define HCBIAS
+#define NOBLOCKSPLIT
+#undef HCCUT
+#define HCCUT MOVQ cutoff-96(SP), R15
+TEXT ·greedyLoopBiasAsm(SB), NOSPLIT, $96-56
+#include "hc_greedy_loop_amd64.h"
+#include "hc_nohash3_amd64.h"
+TEXT ·greedyLoopBiasNoH3Asm(SB), NOSPLIT, $96-56
+#include "hc_greedy_loop_amd64.h"
+#include "hc_hash3_amd64.h"
+#undef HCBIAS
+#undef NOBLOCKSPLIT
+#undef HCCUT
+#define HCCUT HCCUTWIN
 #undef HC3ORD
 #undef HC4ORD
 
@@ -700,12 +758,12 @@ TEXT ·greedyLoop15Asm(SB), NOSPLIT, $96-56
 	MOVL CX, nicelen-84(SP); \
 lbl:
 
-// LLIT(off): deflate_choose_literal(c, in_next[off], true, seq); clobbers AX,
-// CX, R8 (dead after a search's offset).
-#define LLIT(off) \
-	MOVBLZX off(BX), AX; \
-	MOVQ    freqs-16(SP), R8; \
-	INCL    (R8)(AX*4); \
+// LOBSLIT / LOBSMATCH: observe_literal (the literal in AX; clobbers AX, CX,
+// R8) / observe_match (the length in R10; clobbers CX, R8): LOBSLIT1 /
+// LOBSMATCH1. The biased loops (matchfinder_bias.go) define them empty: their
+// input is too short for a block split, so no block split statistics are
+// gathered.
+#define LOBSLIT1 \
 	MOVL    AX, CX; \
 	SHRL    $5, CX; \
 	ANDL    $6, CX; \
@@ -713,7 +771,24 @@ lbl:
 	ORL     AX, CX; \
 	MOVQ    stats-24(SP), R8; \
 	INCL    (R8)(CX*4); \
-	INCL    OBS_NUM(R8); \
+	INCL    OBS_NUM(R8)
+#define LOBSMATCH1 \
+	MOVQ    stats-24(SP), R8; \
+	CMPL    R10, $9; \
+	SBBL    CX, CX; \
+	INCL    CX; \
+	INCL    OBS_MATCH(R8)(CX*4); \
+	INCL    OBS_NUM(R8)
+#define LOBSLIT LOBSLIT1
+#define LOBSMATCH LOBSMATCH1
+
+// LLIT(off): deflate_choose_literal(c, in_next[off], true, seq); clobbers AX,
+// CX, R8 (dead after a search's offset).
+#define LLIT(off) \
+	MOVBLZX off(BX), AX; \
+	MOVQ    freqs-16(SP), R8; \
+	INCL    (R8)(AX*4); \
+	LOBSLIT; \
 	INCL    (R9)
 
 // LMATCH: deflate_choose_match(c, R10 length, AX offset, true, &seq);
@@ -732,12 +807,7 @@ lbl:
 	MOVBLZX (CX)(R10*1), CX; \
 	INCL    FREQ_LEN(R8)(CX*4); \
 	INCL    FREQ_OFF(R8)(DX*4); \
-	MOVQ    stats-24(SP), R8; \
-	CMPL    R10, $9; \
-	SBBL    CX, CX; \
-	INCL    CX; \
-	INCL    OBS_MATCH(R8)(CX*4); \
-	INCL    OBS_NUM(R8); \
+	LOBSMATCH; \
 	MOVL    R10, CX; \
 	SHLL    $23, CX; \
 	ORL     CX, (R9); \
@@ -912,174 +982,27 @@ dn: \
 // the 112-byte frame.
 // C: deflate_compress_lazy_generic (the inner loop of a block)
 TEXT ·lazyLoopAsm(SB), NOSPLIT, $112-56
-	MOVQ pg+0(FP), DI
-	MOVQ freqs+8(FP), AX
-	MOVQ AX, freqs-16(SP)
-	MOVQ stats+16(FP), AX
-	MOVQ AX, stats-24(SP)
-	MOVQ in_base+24(FP), R9
-	MOVQ in_len+32(FP), CX
-	LEAQ (R9)(CX*1), DX
-	MOVQ DX, inend-32(SP)
-	MOVQ st+48(FP), AX
-	MOVQ 0(AX), BX
-	ADDQ R9, BX
-	MOVQ 8(AX), R13
-	ADDQ R9, R13
-	MOVQ 16(AX), CX
-	ADDQ R9, CX
-	MOVQ CX, blockbegin-56(SP)
-	MOVQ 24(AX), CX
-	ADDQ R9, CX
-	MOVQ CX, blockend-40(SP)
-	MOVQ 32(AX), CX
-	ADDQ R9, CX
-	MOVQ CX, recalc-64(SP)
-	LEAQ GSEQ_END(DI), CX
-	MOVQ CX, seqend-48(SP)
-	MOVL 48(AX), R11
-	ANDL $0x7FFF, R11         // next_hashes[0] (masked: HCSEARCH's entry condition)
-	MOVL 52(AX), BP
-	ANDL $0xFFFF, BP          // next_hashes[1]
-	MOVL 56(AX), CX
-	MOVL CX, minlen-76(SP)
-	MOVL 60(AX), CX
-	MOVL CX, maxlen-80(SP)
-	MOVL 64(AX), CX
-	MOVL CX, nicelen-84(SP)
-	MOVL 68(AX), CX
-	MOVL CX, depth-88(SP)
-	MOVL 72(AX), CX
-	MOVL CX, lazy2-92(SP)
-	MOVQ 40(AX), R9
-	LEAQ GSEQ_OFF(DI)(R9*8), R9 // seqp (R9 across positions)
+#include "hc_lazy_loop_amd64.h"
 
-lstep:
-	CMPQ BX, recalc-64(SP)
-	JAE  ldone                // time to recalculate min_len (in Go)
-	LADJUST(ladj1)
-	MOVL minlen-76(SP), R10
-	DECL R10                  // best_len = min_len - 1
-	MOVL depth-88(SP), R12
-	LSEARCH(s1ns, s1sl, s1c4, s1l4, s1hv, s1nb, s1l5, s1n5, s1cd, s1e8, s1e1, s1d24, s1d16, s1d8, s1dd, s1ed, s1rl, s1ot)
-	CMPL R10, minlen-76(SP)
-	JB   llit                 // cur_len < min_len
-	MOVQ BX, AX
-	SUBQ R8, AX               // cur_offset
-	CMPL R10, $3
-	JNE  lhave
-	CMPQ AX, $8192
-	JA   llit                 // cur_len == DEFLATE_MIN_MATCH_LEN && cur_offset > 8192
-
-lhave:
-	MOVL R10, curlen-96(SP)
-	MOVQ AX, curoff-104(SP)
-	INCQ BX
-
-lhloop:
-	// have_cur_match: the current match (curlen, curoff) is at in_next - 1.
-	MOVL curlen-96(SP), R10
-	CMPL R10, nicelen-84(SP)
-	JAE  lnice                // very long: choose it immediately
-	LADJUST(ladj2)
-	MOVL curlen-96(SP), R10
-	DECL R10
-	MOVL depth-88(SP), R12
-	SHRL $1, R12              // max_search_depth >> 1
-	LSEARCH(s2ns, s2sl, s2c4, s2l4, s2hv, s2nb, s2l5, s2n5, s2cd, s2e8, s2e1, s2d24, s2d16, s2d8, s2dd, s2ed, s2rl, s2ot)
-	MOVQ BX, AX
-	SUBQ R8, AX               // next_offset
-	INCQ BX
-	LBETTER(2, lnot1)
-	MOVL R10, curlen-96(SP)   // the next match becomes the current one
-	MOVQ AX, curoff-104(SP)
-	LLIT(-2)                  // a better match at the next position
-	JMP  lhloop
-
-lnot1:
-	CMPL lazy2-92(SP), $0
-	JEQ  lnolazy2
-	LADJUST(ladj3)
-	MOVL curlen-96(SP), R10
-	DECL R10
-	MOVL depth-88(SP), R12
-	SHRL $2, R12              // max_search_depth >> 2
-	LSEARCH(s3ns, s3sl, s3c4, s3l4, s3hv, s3nb, s3l5, s3n5, s3cd, s3e8, s3e1, s3d24, s3d16, s3d8, s3dd, s3ed, s3rl, s3ot)
-	MOVQ BX, AX
-	SUBQ R8, AX
-	INCQ BX
-	LBETTER(6, lnot2)
-	MOVL R10, curlen-96(SP)
-	MOVQ AX, curoff-104(SP)
-	LLIT(-3)                  // a much better match two positions ahead
-	LLIT(-2)
-	JMP  lhloop
-
-lnot2:
-	MOVL curlen-96(SP), R10
-	MOVQ curoff-104(SP), AX
-	LMATCH
-	CMPL R10, $3
-	JBE  lend
-	LEAL -3(R10), R12
-	LSKIP(lsk1, lrs1, lp11, lsl1, lns1, ldn1)
-	JMP  lend
-
-lnolazy2:
-	MOVL curlen-96(SP), R10
-	MOVQ curoff-104(SP), AX
-	LMATCH
-	LEAL -2(R10), R12
-	LSKIP(lsk2, lrs2, lp12, lsl2, lns2, ldn2)
-	JMP  lend
-
-lnice:
-	MOVQ curoff-104(SP), AX
-	LMATCH
-	LEAL -1(R10), R12
-	LSKIP(lsk3, lrs3, lp13, lsl3, lns3, ldn3)
-	JMP  lend
-
-llit:
-	LLIT(0)
-	INCQ BX
-
-lend:
-	CMPQ BX, blockend-40(SP)
-	JAE  ldone
-	CMPQ R9, seqend-48(SP)
-	JAE  ldone
-	// ready_to_check_block(&c->split_stats, in_block_begin, in_next, in_end)
-	MOVQ stats-24(SP), CX
-	CMPL OBS_NUM(CX), $512
-	JB   lstep
-	MOVQ BX, CX
-	SUBQ blockbegin-56(SP), CX
-	CMPQ CX, $5000
-	JLT  lstep
-	MOVQ inend-32(SP), CX
-	SUBQ BX, CX
-	CMPQ CX, $5000
-	JLT  lstep
-
-ldone:
-	MOVQ st+48(FP), AX
-	LEAQ GSEQ_OFF(DI), DX
-	SUBQ DX, R9
-	SHRQ $3, R9
-	MOVQ R9, 40(AX)           // st.seq (R9 is stored only here)
-	MOVQ in_base+24(FP), R9
-	SUBQ R9, BX
-	MOVQ BX, 0(AX)
-	SUBQ R9, R13
-	MOVQ R13, 8(AX)
-	MOVL R11, 48(AX)
-	MOVL BP, 52(AX)
-	MOVL maxlen-80(SP), CX
-	MOVL CX, 60(AX)
-	MOVL nicelen-84(SP), CX
-	MOVL CX, 64(AX)
-	RET
+// lazyLoopBiasAsm is lazyLoopAsm for a biased run, as greedyLoopBiasAsm is
+// greedyLoopAsm (the cutoff in the frame, no block split statistics, the
+// same bounds; st.nextRecalcMinLen is len(in), so it runs to the block end).
+#define HCBIAS
+#undef HCCUT
+#define HCCUT MOVQ cutoff-120(SP), R15
+#undef LOBSLIT
+#undef LOBSMATCH
+#define LOBSLIT
+#define LOBSMATCH
+TEXT ·lazyLoopBiasAsm(SB), NOSPLIT, $120-56
+#include "hc_lazy_loop_amd64.h"
+#undef HCBIAS
+#undef HCCUT
+#define HCCUT HCCUTWIN
+#undef LOBSLIT
+#undef LOBSMATCH
+#define LOBSLIT LOBSLIT1
+#define LOBSMATCH LOBSMATCH1
 
 // The chains as rows of links (hcRowMatchfinder, hc_rows.go): the hash
 // tables at the offsets of hcMatchfinder, rowTab (8 bytes per position) at
@@ -1158,8 +1081,7 @@ a:
 	XORL   CX, CX; \
 ns: \
 	MOVQ    BX, R8; \
-	LEAL    -0x8000(CX), R15; \
-	MOVWQSX R15, R15; \
+	HCCUT; \
 	CMPL ML, $5; \
 	JB   ot; \
 	MOVWQSX (DI)(R11*2), R14; \
@@ -1415,171 +1337,23 @@ dn: \
 // searches at rowp-120(SP). Same preconditions and accesses as lazyLoopAsm,
 // with the matchfinder accesses of HCRSEARCH.
 TEXT ·lazyRowLoopAsm(SB), NOSPLIT, $120-64
-	MOVQ mf+8(FP), DI
-	MOVQ freqs+16(FP), AX
-	MOVQ AX, freqs-16(SP)
-	MOVQ stats+24(FP), AX
-	MOVQ AX, stats-24(SP)
-	MOVQ in_base+32(FP), R9
-	MOVQ in_len+40(FP), CX
-	LEAQ (R9)(CX*1), DX
-	MOVQ DX, inend-32(SP)
-	MOVQ st+56(FP), AX
-	MOVQ 0(AX), BX
-	ADDQ R9, BX
-	MOVQ 8(AX), R13
-	ADDQ R9, R13
-	MOVQ 16(AX), CX
-	ADDQ R9, CX
-	MOVQ CX, blockbegin-56(SP)
-	MOVQ 24(AX), CX
-	ADDQ R9, CX
-	MOVQ CX, blockend-40(SP)
-	MOVQ 32(AX), CX
-	ADDQ R9, CX
-	MOVQ CX, recalc-64(SP)
-	MOVQ pg+0(FP), DX
-	LEAQ GSEQ_END(DX), CX
-	MOVQ CX, seqend-48(SP)
-	MOVL 48(AX), R11
-	ANDL $0x7FFF, R11
-	MOVL 52(AX), BP
-	ANDL $0xFFFF, BP
-	MOVL 56(AX), CX
-	MOVL CX, minlen-76(SP)
-	MOVL 60(AX), CX
-	MOVL CX, maxlen-80(SP)
-	MOVL 64(AX), CX
-	MOVL CX, nicelen-84(SP)
-	MOVL 68(AX), CX
-	MOVL CX, depth-88(SP)
-	MOVL 72(AX), CX
-	MOVL CX, lazy2-92(SP)
-	MOVQ 40(AX), R9
-	LEAQ GSEQ_OFF(DX)(R9*8), R9
+#include "hc_lazy_row_loop_amd64.h"
 
-rstep:
-	CMPQ BX, recalc-64(SP)
-	JAE  rdone
-	LADJUST(radj1)
-	MOVL minlen-76(SP), R10
-	DECL R10
-	MOVL depth-88(SP), R12
-	LRSEARCH(t1ns, t1sl, t1c4, t1l4, t1a4, t1hv, t1nb, t1l5, t1n5, t1a5, t1cd, t1e8, t1e1, t1d24, t1d16, t1d8, t1dd, t1ed, t1an, t1rl, t1ot)
-	CMPL R10, minlen-76(SP)
-	JB   rlit
-	MOVQ BX, AX
-	SUBQ R8, AX
-	CMPL R10, $3
-	JNE  rhave
-	CMPQ AX, $8192
-	JA   rlit
-
-rhave:
-	MOVL R10, curlen-96(SP)
-	MOVQ AX, curoff-104(SP)
-	INCQ BX
-
-rhloop:
-	MOVL curlen-96(SP), R10
-	CMPL R10, nicelen-84(SP)
-	JAE  rnice
-	LADJUST(radj2)
-	MOVL curlen-96(SP), R10
-	DECL R10
-	MOVL depth-88(SP), R12
-	SHRL $1, R12
-	LRSEARCH(t2ns, t2sl, t2c4, t2l4, t2a4, t2hv, t2nb, t2l5, t2n5, t2a5, t2cd, t2e8, t2e1, t2d24, t2d16, t2d8, t2dd, t2ed, t2an, t2rl, t2ot)
-	MOVQ BX, AX
-	SUBQ R8, AX
-	INCQ BX
-	LBETTER(2, rnot1)
-	MOVL R10, curlen-96(SP)
-	MOVQ AX, curoff-104(SP)
-	LLIT(-2)
-	JMP  rhloop
-
-rnot1:
-	CMPL lazy2-92(SP), $0
-	JEQ  rnolazy2
-	LADJUST(radj3)
-	MOVL curlen-96(SP), R10
-	DECL R10
-	MOVL depth-88(SP), R12
-	SHRL $2, R12
-	LRSEARCH(t3ns, t3sl, t3c4, t3l4, t3a4, t3hv, t3nb, t3l5, t3n5, t3a5, t3cd, t3e8, t3e1, t3d24, t3d16, t3d8, t3dd, t3ed, t3an, t3rl, t3ot)
-	MOVQ BX, AX
-	SUBQ R8, AX
-	INCQ BX
-	LBETTER(6, rnot2)
-	MOVL R10, curlen-96(SP)
-	MOVQ AX, curoff-104(SP)
-	LLIT(-3)
-	LLIT(-2)
-	JMP  rhloop
-
-rnot2:
-	MOVL curlen-96(SP), R10
-	MOVQ curoff-104(SP), AX
-	LMATCH
-	CMPL R10, $3
-	JBE  rend
-	LEAL -3(R10), R12
-	LRSKIP(rsk1, rrs1, rp11, rsl1, rns1, rdn1)
-	JMP  rend
-
-rnolazy2:
-	MOVL curlen-96(SP), R10
-	MOVQ curoff-104(SP), AX
-	LMATCH
-	LEAL -2(R10), R12
-	LRSKIP(rsk2, rrs2, rp12, rsl2, rns2, rdn2)
-	JMP  rend
-
-rnice:
-	MOVQ curoff-104(SP), AX
-	LMATCH
-	LEAL -1(R10), R12
-	LRSKIP(rsk3, rrs3, rp13, rsl3, rns3, rdn3)
-	JMP  rend
-
-rlit:
-	LLIT(0)
-	INCQ BX
-
-rend:
-	CMPQ BX, blockend-40(SP)
-	JAE  rdone
-	CMPQ R9, seqend-48(SP)
-	JAE  rdone
-	MOVQ stats-24(SP), CX
-	CMPL OBS_NUM(CX), $512
-	JB   rstep
-	MOVQ BX, CX
-	SUBQ blockbegin-56(SP), CX
-	CMPQ CX, $5000
-	JLT  rstep
-	MOVQ inend-32(SP), CX
-	SUBQ BX, CX
-	CMPQ CX, $5000
-	JLT  rstep
-
-rdone:
-	MOVQ st+56(FP), AX
-	MOVQ pg+0(FP), DX
-	LEAQ GSEQ_OFF(DX), DX
-	SUBQ DX, R9
-	SHRQ $3, R9
-	MOVQ R9, 40(AX)
-	MOVQ in_base+32(FP), R9
-	SUBQ R9, BX
-	MOVQ BX, 0(AX)
-	SUBQ R9, R13
-	MOVQ R13, 8(AX)
-	MOVL R11, 48(AX)
-	MOVL BP, 52(AX)
-	MOVL maxlen-80(SP), CX
-	MOVL CX, 60(AX)
-	MOVL nicelen-84(SP), CX
-	MOVL CX, 64(AX)
-	RET
+// lazyRowLoopBiasAsm is lazyRowLoopAsm for a biased run, as lazyLoopBiasAsm
+// is lazyLoopAsm.
+#define HCBIAS
+#undef HCCUT
+#define HCCUT MOVQ cutoff-128(SP), R15
+#undef LOBSLIT
+#undef LOBSMATCH
+#define LOBSLIT
+#define LOBSMATCH
+TEXT ·lazyRowLoopBiasAsm(SB), NOSPLIT, $128-64
+#include "hc_lazy_row_loop_amd64.h"
+#undef HCBIAS
+#undef HCCUT
+#define HCCUT HCCUTWIN
+#undef LOBSLIT
+#undef LOBSMATCH
+#define LOBSLIT LOBSLIT1
+#define LOBSMATCH LOBSMATCH1
