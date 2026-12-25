@@ -154,7 +154,7 @@ func decompressGeneric(src, out []byte, op0, outputSize int, partial bool, dd di
 		if op-lowPrefix >= distanceMax {
 			ip, op, offset, ml, st = decodeFastPrefix64kAsm(src, out, ip, op, oend, lowPrefix)
 		} else {
-			ip, op, offset, ml, st = decodeFastAsm(src, out, ip, op, oend, lowPrefix)
+			ip, op, offset, ml, st = decodeFastStart(src, out, ip, op, oend, lowPrefix)
 		}
 		switch st {
 		case 1:

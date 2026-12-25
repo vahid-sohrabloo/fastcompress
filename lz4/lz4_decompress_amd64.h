@@ -36,6 +36,57 @@ loop:
 	SHRL    $4, DX               // literal length
 	CMPL    DX, $15
 	JEQ     longLit
+#ifdef DEC_EARLY
+	MOVOU   1(AX), X0
+	MOVWQZX 1(AX)(DX*1), R8      // offset
+	LEAQ    (DI)(DX*1), AX
+	MOVQ    BX, DI               // the literals' position
+	ADDQ    DX, BX
+	MOVQ    BX, R9
+	SUBQ    R8, R9               // match
+	ANDL    $15, CX
+	CMPL    CX, $15
+	JEQ     earlyLongML
+	LEAQ    4(R9)(CX*1), SI      // the match's end
+	LEAQ    4(BX)(CX*1), CX      // cpy = op + ml
+	CMPQ    CX, R12
+	JHS     earlyPending         // op+ml >= oend-64: safe_match_copy
+	CMPQ    SI, DI
+	JHI     earlyOrdered         // the match takes bytes of this sequence
+	CMPQ    R9, R10
+	JLO     earlyOrdered
+
+	// match length from the token, the match ends at or before the
+	// literals, within prefix: its 18 bytes are loaded before the literals
+	// are stored. A load that follows a store it overlaps only in part
+	// waits for that store to retire; with the match (which mostly covers
+	// the previous sequence's stores) loaded first, that does not happen
+	// on runs of short sequences at a fixed distance.
+	MOVQ    (R9), SI
+	MOVQ    8(R9), DX
+	MOVWLZX 16(R9), R8
+	MOVOU   X0, (DI)
+	MOVQ    SI, (BX)
+	MOVQ    DX, 8(BX)
+	MOVW    R8, 16(BX)
+	MOVQ    CX, BX
+	JMP     loop
+
+earlyPending:
+	MOVOU   X0, (DI)
+	JMP     pending
+
+earlyLongML:
+	MOVOU   X0, (DI)
+	MOVL    $15, DX
+	JMP     longML
+
+	PCALIGN $32
+earlyOrdered:
+	// CX = cpy
+	MOVOU   X0, (DI)
+	JMP     checked
+#else
 	MOVOU   1(AX), X0
 	MOVOU   X0, (BX)
 	MOVWQZX 1(AX)(DX*1), R8      // offset
@@ -43,6 +94,7 @@ loop:
 	// (token load, shift, add); the offset is not on that chain.
 	LEAQ    (DI)(DX*1), AX
 	ADDQ    DX, BX
+#endif
 
 offsetRead:
 	MOVQ    BX, R9
@@ -54,6 +106,8 @@ offsetRead:
 	LEAQ    4(BX)(DX*1), CX      // cpy = op + ml
 	CMPQ    CX, R12
 	JHS     pending              // op+ml >= oend-64: safe_match_copy
+
+checked:
 	CMPQ    R8, $8
 	JLO     general
 #ifndef DEC_PREFIX64K

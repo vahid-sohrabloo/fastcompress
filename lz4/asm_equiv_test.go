@@ -26,6 +26,17 @@ func withAsm(t testing.TB, on bool, fn func()) {
 	fn()
 }
 
+// columnBlock returns a block of n sequences of 1 literal and a 7-byte match
+// at offset 8 (after a first one with 8 literals), as a column of 8-byte
+// integers gives; it decodes to 8*n + 20 bytes.
+func columnBlock(n int) []byte {
+	b := []byte{0x83, 1, 2, 3, 4, 5, 6, 7, 8, 8, 0}
+	for i := 0; i < n; i++ {
+		b = append(b, 0x13, byte(i), 8, 0)
+	}
+	return append(b, 0x50, 1, 2, 3, 4, 5)
+}
+
 // FuzzDecodeFastAsmEquiv decodes arbitrary input with the assembly fast loop
 // on and off, whole, into any capacity and after a prefix (short, or of 64
 // KB and more, where the offset checks are dropped as C's withPrefix64k
@@ -34,6 +45,11 @@ func FuzzDecodeFastAsmEquiv(f *testing.F) {
 	for i, b := range fuzzBlocks(f) {
 		f.Add(uint32(i*7919), uint16(i*31), b)
 		f.Add(uint32(i*7919), uint16(0x8000+i*31), b)
+	}
+	// blocks of short sequences: decodeFastEarlyAsm on amd64
+	col := columnBlock(1500)
+	for i, c := range []int{12028, 13000, 6000} {
+		f.Add(uint32(c), uint16(i*100), col)
 	}
 	f.Fuzz(func(t *testing.T, capa uint32, prefix uint16, src []byte) {
 		c := int(capa % (1 << 20))

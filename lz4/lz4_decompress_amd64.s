@@ -76,3 +76,21 @@ TEXT ·decodeFastAsm(SB), NOSPLIT, $0-120
 TEXT ·decodeFastPrefix64kAsm(SB), NOSPLIT, $0-120
 #include "lz4_decompress_amd64.h"
 #undef DEC_PREFIX64K
+
+#define DEC_EARLY
+
+// func decodeFastEarlyAsm(src, out []byte, ip, op, oend, lowPrefix int) (nip, nop, offset, ml, status int)
+//
+// decodeFastAsm with another order of the copies of a sequence with short
+// lengths: a match that ends at or before the sequence's literals is loaded
+// (18 bytes) before the literals are stored. Same results as decodeFastAsm.
+//
+// BOUNDS: as decodeFastAsm's. The early load reads 18 bytes at match >=
+// lowPrefix (checked) with match+ml <= the literals' position <= op, ml >=
+// 4: below op+14 <= oend-50. Its first ml bytes lie below every byte this
+// sequence writes, so they are the bytes decodeFastAsm copies; the rest
+// lands at or beyond cpy, as there. The literals' 16 bytes are stored
+// before the match's stores (which overwrite their tail), on every path.
+TEXT ·decodeFastEarlyAsm(SB), NOSPLIT, $0-120
+#include "lz4_decompress_amd64.h"
+#undef DEC_EARLY
