@@ -56,7 +56,9 @@ import "encoding/binary"
 // OpenRTB JSON, where on 2-4 KiB the full init was 3-8% faster). Keeping
 // them below MATCHFINDER_WINDOW_SIZE is a safety margin, not needed for
 // exactness: a slide only rebases entries in buckets the reset covers
-// anyway.
+// anyway. (Where the assembly loops have biased variants,
+// matchfinder_bias.go, levels 2..9 use the sparse reset only for runs that
+// are not biased: with a history or the incompressible-data shortcut.)
 const (
 	htSparseClearMax = 4 << 10
 	hcSparseClearMax = 2560

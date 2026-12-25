@@ -13,8 +13,14 @@ import (
 // switch exists for the assembly equivalence tests.
 var useMinCostPathAsm bool
 
+// useMinCostPathAVX2 allows minCostPathAVX2 in place of minCostPathAsm (it
+// needs AVX2): for the blocks minCostPathWantsAVX2 picks, where its bound on
+// cur allows.
+var useMinCostPathAVX2 bool
+
 func init() {
 	cpu.RegisterAsm("deflate.minCostPath", &useMinCostPathAsm, func() bool { return true })
+	cpu.RegisterAsm("deflate.minCostPathAVX2", &useMinCostPathAVX2, func() bool { return cpu.X86.HasAVX2 })
 }
 
 // The byte offsets compress_near_optimal_amd64.s uses: nearOptimalState
@@ -55,6 +61,11 @@ const (
 	_ = uint(deflateMaxMatchOffset-32768) + uint(32768-deflateMaxMatchOffset)
 	_ = uint(deflateMaxMatchLen-258) + uint(258-deflateMaxMatchLen)
 	_ = uint(deflateMinMatchLen-3) + uint(3-deflateMinMatchLen)
+	// minCostPathAVX2: the margin written in, and costs.offsetSlot right
+	// after costs.length (read up to 7 entries past its end).
+	_ = uint(minCostPathAVX2Margin-264) + uint(264-minCostPathAVX2Margin)
+	_ = uint(unsafe.Offsetof(deflateCosts{}.offsetSlot) - unsafe.Offsetof(deflateCosts{}.length) - 4*(deflateMaxMatchLen+1))
+	_ = uint(unsafe.Offsetof(deflateCosts{}.length) + 4*(deflateMaxMatchLen+1) - unsafe.Offsetof(deflateCosts{}.offsetSlot))
 )
 
 // minCostPathAsm runs the backward pass of findMinCostPath from optimum node
@@ -66,3 +77,12 @@ const (
 //
 //go:noescape
 func minCostPathAsm(ns *nearOptimalState, slotFull *[deflateMaxMatchOffset + 1]uint8, cur, cp, stop int) int
+
+// minCostPathAVX2 is minCostPathAsm for cur <= maxBlockLength -
+// minCostPathAVX2Margin, with the costs of 8 lengths computed at a time in
+// the lanes of a YMM register. Its preconditions are listed in its BOUNDS
+// block.
+// C: deflate_find_min_cost_path
+//
+//go:noescape
+func minCostPathAVX2(ns *nearOptimalState, slotFull *[deflateMaxMatchOffset + 1]uint8, cur, cp, stop int) int

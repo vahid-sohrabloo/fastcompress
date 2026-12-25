@@ -135,7 +135,9 @@ func TestSparseClearReuseMatchesFresh(t *testing.T) {
 								cleanRuns++
 							}
 						}
-						if cleanRuns == 0 {
+						// (With the assembly loops, levels 2..9 run small
+						// inputs biased instead, matchfinder_bias.go.)
+						if cleanRuns == 0 && !(hcBiasAsm && asm && reused.pg != nil && !skip) {
 							t.Fatal("no run used the sparse reset")
 						}
 					})
@@ -278,7 +280,10 @@ func TestSparseClearSmallInputMix(t *testing.T) {
 								cleanRuns++
 							}
 						}
-						if cleanRuns == 0 {
+						// (With the assembly loops, levels 2..9 run the small
+						// inputs of Compress biased instead,
+						// matchfinder_bias.go.)
+						if cleanRuns == 0 && !(hcBiasAsm && asm && reused.pg != nil && !chunk) {
 							t.Fatal("no run used the sparse reset")
 						}
 						// (Levels 1 to 4 compress the inputs of Compress with
@@ -348,7 +353,9 @@ func TestSparseClearLimits(t *testing.T) {
 		for _, n := range []int{tc.max - 1, tc.max, tc.max + 1} {
 			c := mustCompressor(t, tc.level)
 			in := jsonLikeInput(1, n)
-			c.Compress(make([]byte, c.CompressBound(n)), in)
+			// (Levels 2..9 with the Go loops: the assembly loops run
+			// such inputs biased instead, matchfinder_bias.go.)
+			withDeflateAsm(c.pg == nil, func() { c.Compress(make([]byte, c.CompressBound(n)), in) })
 			var clean bool
 			switch {
 			case c.pf != nil:

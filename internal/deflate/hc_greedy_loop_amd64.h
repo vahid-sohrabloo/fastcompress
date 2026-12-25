@@ -8,6 +8,8 @@
 // positions would have slid it).
 // With NOBLOCKSPLIT defined (also the small-input variants), no block split
 // statistics are gathered and the loop does not return for a split check.
+// With HCBIAS defined the run is biased (matchfinder_bias.go), and without
+// HC3ON there is no hash3 (hc_nohash3.go).
 
 	MOVQ pg+0(FP), DI
 	MOVQ freqs+8(FP), AX
@@ -24,6 +26,11 @@
 	MOVQ 0(AX), BX
 	ADDQ R9, BX
 	MOVQ 8(AX), R13
+#ifdef HCBIAS
+	MOVQ R13, CX
+	NOTQ CX
+	MOVQ CX, cutoff-96(SP)    // bias - 1 = -st.inCurBase - 1
+#endif
 	ADDQ R9, R13
 	MOVQ 16(AX), CX
 	ADDQ R9, CX
@@ -135,25 +142,33 @@ gskippair:
 	MOVL    2(R13)(CX*1), SI  // the bytes of cur_pos + 2 (the next hashes)
 	IMUL3L  $0x1E35A7BD, R14, R9
 	SHRL    $(32-HC4ORD), R9  // hash4 of cur_pos + 1
+#ifdef HC3ON
 	ANDL    $0xFFFFFF, R14
 	IMUL3L  $0x1E35A7BD, R14, R8
 	SHRL    $(32-HC3ORD), R8  // hash3 of cur_pos + 1
+#endif
 	MOVWLZX HASH4_OFF(DI)(BP*2), AX
 	MOVWLZX HASH4_OFF(DI)(R9*2), DX
 	CMPL    R9, BP
 	CMOVLEQ CX, DX
+#ifdef HC3ON
 	MOVW    CX, (DI)(R11*2)   // hash3_tab[hash3] = cur_pos
+#endif
 	MOVW    AX, NEXT_OFF(DI)(CX*2) // next_tab[cur_pos] = hash4_tab[hash4]
 	MOVW    CX, HASH4_OFF(DI)(BP*2) // hash4_tab[hash4] = cur_pos
 	LEAL    1(CX), AX
+#ifdef HC3ON
 	MOVW    AX, (DI)(R8*2)
+#endif
 	MOVW    DX, NEXT_OFF+2(DI)(CX*2)
 	MOVW    AX, HASH4_OFF(DI)(R9*2)
 	IMUL3L  $0x1E35A7BD, SI, BP
 	SHRL    $(32-HC4ORD), BP
+#ifdef HC3ON
 	ANDL    $0xFFFFFF, SI
 	IMUL3L  $0x1E35A7BD, SI, R11
 	SHRL    $(32-HC3ORD), R11
+#endif
 	ADDL    $2, CX
 	CMPL    CX, R15
 	JLE     gskippair
@@ -171,7 +186,9 @@ gskip1:
 	XORL CX, CX
 
 gskipns:
+#ifdef HC3ON
 	MOVW    CX, (DI)(R11*2)   // hash3_tab[hash3] = cur_pos
+#endif
 	MOVWLZX HASH4_OFF(DI)(BP*2), AX
 	MOVW    AX, NEXT_OFF(DI)(CX*2) // next_tab[cur_pos] = hash4_tab[hash4]
 	MOVW    CX, HASH4_OFF(DI)(BP*2) // hash4_tab[hash4] = cur_pos
@@ -179,9 +196,11 @@ gskipns:
 	INCQ    SI
 	IMUL3L  $0x1E35A7BD, R14, BP
 	SHRL    $(32-HC4ORD), BP
+#ifdef HC3ON
 	ANDL    $0xFFFFFF, R14
 	IMUL3L  $0x1E35A7BD, R14, R11
 	SHRL    $(32-HC3ORD), R11
+#endif
 	INCL    CX
 	DECL    R12
 	JNZ     gskip1

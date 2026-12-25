@@ -62,6 +62,18 @@ func mcpGen(e *mcpEnv, r *rand.Rand, blockLength, cb, maxMatches int, longRuns b
 	for i := range ns.costs.offsetSlot {
 		ns.costs.offsetSlot[i] = r.Uint32() >> uint(r.IntN(32))
 	}
+	if r.IntN(4) == 0 {
+		// Few distinct costs: many equal-cost choices.
+		for i := range ns.costs.literal {
+			ns.costs.literal[i] = uint32(r.IntN(4))
+		}
+		for i := range ns.costs.length {
+			ns.costs.length[i] = uint32(r.IntN(3))
+		}
+		for i := range ns.costs.offsetSlot {
+			ns.costs.offsetSlot[i] = uint32(r.IntN(3))
+		}
+	}
 	for i := range ns.optimumNodes {
 		ns.optimumNodes[i] = deflateOptimumNode{costToEnd: r.Uint32(), item: r.Uint32()}
 	}
@@ -76,12 +88,20 @@ func mcpGen(e *mcpEnv, r *rand.Rand, blockLength, cb, maxMatches int, longRuns b
 			k = 1 + r.IntN(maxMatches)
 		}
 		ln, n := deflateMinMatchLen-1, 0
+		short := r.IntN(2) == 0 // short matches: the lanes path of minCostPathAVX2
 		for ; n < k && ln < maxLen; n++ {
-			if longRuns {
+			if short {
+				ln = min(ln+1+r.IntN(3), maxLen)
+				if ln > 8 && r.IntN(2) == 0 {
+					break
+				}
+			} else if longRuns {
 				ln = min(ln+1+r.IntN(3), maxLen)
 				if r.IntN(8) == 0 {
 					ln = maxLen
 				}
+			} else if r.IntN(3) == 0 {
+				ln = min(ln+1+r.IntN(3), maxLen) // short, then long: both parts of minCostPathAVX2
 			} else {
 				ln += 1 + r.IntN(max(1, (maxLen-ln)/2))
 				ln = min(ln, maxLen)
@@ -103,20 +123,27 @@ func mcpGen(e *mcpEnv, r *rand.Rand, blockLength, cb, maxMatches int, longRuns b
 	return cp
 }
 
-// mcpAsm runs the assembly over the block as findMinCostPath does.
-func mcpAsm(ns *nearOptimalState, slotFull *[deflateMaxMatchOffset + 1]uint8, blockLength, cacheEnd int) int {
+// mcpAsm runs the assembly over the block as findMinCostPath does, with
+// minCostPathAVX2 where it applies if avx2 is set.
+func mcpAsm(ns *nearOptimalState, slotFull *[deflateMaxMatchOffset + 1]uint8, blockLength, cacheEnd int,
+	avx2 bool) int {
 	cur, cp := blockLength, cacheEnd
 	ns.optimumNodes[cur].costToEnd = 0
 	for cur > 0 {
 		stop := max(cur-minCostPathMaxPositions, 0)
-		cp = minCostPathAsm(ns, slotFull, cur, cp, stop)
+		if avx2 && cur <= maxBlockLength-minCostPathAVX2Margin {
+			cp = minCostPathAVX2(ns, slotFull, cur, cp, stop)
+		} else {
+			cp = minCostPathAsm(ns, slotFull, cur, cp, stop)
+		}
 		cur = stop
 	}
 	return cp
 }
 
 // checkMcp runs e.pre's block (blockLength positions, cache from cb to
-// cacheEnd) through the Go loop and the assembly and fails on any difference.
+// cacheEnd) through the Go loop and the assembly (layouts 0 and 1:
+// minCostPathAsm; 2 and 3: with minCostPathAVX2) and fails on any difference.
 func checkMcp(t testing.TB, e *mcpEnv, blockLength, cb, cacheEnd int) {
 	t.Helper()
 	*e.ref = *e.pre
@@ -125,9 +152,13 @@ func checkMcp(t testing.TB, e *mcpEnv, blockLength, cb, cacheEnd int) {
 	e.ref.optimumNodes[blockLength].costToEnd = 0
 	e.c.findMinCostPathGo(blockLength, cacheEnd)
 	e.c.pnState = heap
-	for i, ns := range []*nearOptimalState{e.nsAfter, e.nsBefore} {
+	for i, ns := range []*nearOptimalState{e.nsAfter, e.nsBefore, e.nsAfter, e.nsBefore} {
+		avx2 := i >= 2
+		if avx2 && !useMinCostPathAVX2 {
+			break
+		}
 		*ns = *e.pre
-		got := mcpAsm(ns, e.c.offsetSlotFull, blockLength, cacheEnd)
+		got := mcpAsm(ns, e.c.offsetSlotFull, blockLength, cacheEnd, avx2)
 		if got != cb {
 			t.Fatalf("block %d, cache %d..%d, layout %d: returned cache index %d, want %d", blockLength, cb,
 				cacheEnd, i, got, cb)
@@ -213,6 +244,7 @@ func TestMinCostPathAsmEquiv(t *testing.T) {
 		for k, on := range []bool{false, true} {
 			c := mustCompressor(t, 12)
 			*c.pnState = *e.pre
+			c.minCostPathAVX2 = on && useMinCostPathAVX2
 			withDeflateAsm(on, func() { c.findMinCostPath(uint32(bl), end) })
 			if k == 0 {
 				wantFreqs, wantCodes = c.freqs, c.codes
@@ -270,6 +302,7 @@ func TestMinCostPathAsmOverrun(t *testing.T) {
 		{"negative stop", []lzMatch{{0, 'a'}, {0, 'b'}}, 1, 2, 2, lzMatch{}},
 		{"cur past the last node", []lzMatch{{0, 'a'}}, maxBlockLength + 1, 1, 1, lzMatch{}},
 	}
+	fn := minCostPathAsm
 	run := func(name string, cache []lzMatch, cur, cp, positions int, prev lzMatch) {
 		copy(ns.matchCache[:], cache)
 		*before = prev
@@ -282,10 +315,38 @@ func TestMinCostPathAsmOverrun(t *testing.T) {
 				t.Fatalf("%s: fault at %#x, want address 0", name, a.Addr())
 			}
 		}()
-		minCostPathAsm(ns, slotFull, cur, cp, cur-positions)
+		fn(ns, slotFull, cur, cp, cur-positions)
 	}
 	for _, tc := range cases {
 		run(tc.name, tc.cache, tc.cur, tc.cp, tc.positions, tc.before)
+	}
+	if useMinCostPathAVX2 {
+		// minCostPathAVX2: the same cases, except those of lengths it does
+		// not check (they only select lanes); a match past the last node is
+		// its bound on cur.
+		fn = minCostPathAVX2
+		for _, tc := range cases {
+			if tc.name == "length below the running length" || tc.name == "first length 2" {
+				continue
+			}
+			run("AVX2: "+tc.name, tc.cache, tc.cur, tc.cp, tc.positions, tc.before)
+		}
+		for _, tc := range []struct {
+			name  string
+			cache []lzMatch
+			cur   int
+		}{
+			{"offset 32769 in a shorter match", []lzMatch{{3, 32769}, {4, 1}, {2, 'a'}}, 1},
+			{"offset 32769 in a fourth match", []lzMatch{{3, 32769}, {4, 1}, {5, 1}, {6, 1}, {4, 'a'}}, 1},
+			{"offset 32769 in a long match", []lzMatch{{3, 1}, {20, 32769}, {2, 'a'}}, 1},
+			{"offset 32769 in the longest of two", []lzMatch{{3, 1}, {4, 32769}, {2, 'a'}}, 1},
+			{"offset 40000 in the longest of three", []lzMatch{{3, 1}, {4, 1}, {10, 40000}, {3, 'a'}}, 1},
+			{"length below the running length above 10", []lzMatch{{12, 1}, {11, 2}, {2, 'a'}}, 1},
+			{"cur above the bound", []lzMatch{{0, 'a'}}, maxBlockLength - minCostPathAVX2Margin + 1},
+		} {
+			run("AVX2: "+tc.name, tc.cache, tc.cur, len(tc.cache), 1, lzMatch{})
+		}
+		fn = minCostPathAsm
 	}
 	// The overrun store is a recoverable runtime.Error without
 	// SetPanicOnFault too.

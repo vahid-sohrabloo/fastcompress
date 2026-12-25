@@ -171,10 +171,15 @@ func (c *Compressor) findMinCostPath(blockLength uint32, cacheEnd int) {
 	nodes[cur].costToEnd = 0
 	if useMinCostPathAsm && cur >= 1 && cur < len(nodes) && cp >= 0 && cp <= len(cache) {
 		// The loop below in assembly, at most minCostPathMaxPositions
-		// positions per call (the call is not preemptible).
+		// positions per call (the call is not preemptible); the AVX2
+		// routine except within minCostPathAVX2Margin of the last node.
 		for cur > 0 {
 			stop := max(cur-minCostPathMaxPositions, 0)
-			cp = minCostPathAsm(ns, slotFull, cur, cp, stop)
+			if c.minCostPathAVX2 && cur <= maxBlockLength-minCostPathAVX2Margin {
+				cp = minCostPathAVX2(ns, slotFull, cur, cp, stop)
+			} else {
+				cp = minCostPathAsm(ns, slotFull, cur, cp, stop)
+			}
 			cur = stop
 		}
 	} else {
@@ -190,8 +195,44 @@ func (c *Compressor) findMinCostPath(blockLength uint32, cacheEnd int) {
 // not preemptible): at most this many positions, each with at most
 // MAX_MATCHES_PER_POS matches and DEFLATE_MAX_MATCH_LEN - 2 lengths. An
 // estimate, measured once (T17.1): a call over 1024 positions of 256
-// one-length matches each, the worst work per call, took 0.33 ms.
+// one-length matches each, the worst work per call, took 0.33 ms
+// (minCostPathAVX2: 0.69 ms against 0.36 ms on an EPYC 9454P).
 const minCostPathMaxPositions = 1024
+
+// minCostPathAVX2Margin is how far below maxBlockLength cur must be for
+// minCostPathAVX2: it loads the 8 nodes from a position's node plus a match
+// length (at most cur - 1 + DEFLATE_MAX_MATCH_LEN + 7).
+const minCostPathAVX2Margin = 264
+
+// minCostPathSample is how many of the block's last positions
+// minCostPathWantsAVX2 looks at.
+const minCostPathSample = 128
+
+// minCostPathWantsAVX2 reports whether minCostPathAVX2 should walk the block
+// whose match cache ends at cacheEnd: it is the faster one unless the
+// positions have few match lengths to consider (then minCostPathAsm's
+// branches are cheap and well predicted, and it executes less; measured on
+// Silesia x-ray). The estimate is the average over the block's last
+// minCostPathSample positions: at least 2 lengths (the longest match's
+// length - 2) per position that has matches. Not in C: it only selects
+// between two routines with the same result.
+func (c *Compressor) minCostPathWantsAVX2(blockLength uint32, cacheEnd int) bool {
+	if !useMinCostPathAVX2 {
+		return false
+	}
+	cache := c.pnState.matchCache[:]
+	cp := cacheEnd
+	positions, lengths := 0, 0
+	for range min(int(blockLength), minCostPathSample) {
+		cp--
+		if n := int(cache[cp].length); n != 0 {
+			positions++
+			lengths += int(cache[cp-1].length) - (deflateMinMatchLen - 1)
+			cp -= n
+		}
+	}
+	return lengths >= 2*positions && positions != 0
+}
 
 // findMinCostPathGo is the backward pass of findMinCostPath from node cur
 // (its costToEnd set) to node 0 with the match cache entries before cp: the
@@ -273,6 +314,7 @@ func (c *Compressor) optimizeAndFlushBlock(os *outputBitstream, block []byte, ca
 	var trueCost uint32
 	staticCost := ^uint32(0)
 	var seq []deflateSequence
+	c.minCostPathAVX2 = c.minCostPathWantsAVX2(blockLength, cacheEnd)
 
 	// On some data, using only literals (no matches) ends up being better
 	// than what the iterative optimization algorithm produces.

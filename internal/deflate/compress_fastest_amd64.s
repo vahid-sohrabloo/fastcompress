@@ -15,7 +15,9 @@
 // asynchronously preemptible while inside it. It returns at the block end,
 // so one call handles at most FAST_SOFT_MAX_BLOCK_LENGTH + MIN_BLOCK_LENGTH -
 // 1 (70534) positions (choose_max_block_end extends the last block of the
-// input up to that), usually at most 65535 or 8192 matches. BP is not used.
+// input up to that), usually at most 65535 or 8192 matches. BP is free to
+// use: the frame is non-empty, so the assembler saves BP in the prologue and
+// restores it before RET.
 //
 // Register use:
 //   DI  pf (ht_mf at 0, sequences at SEQ_OFF)   R9  freqs (litlen, offset)
@@ -25,8 +27,13 @@
 //   R15 cutoff (search), scratch (match/skip)   CX  cur_pos / seq4 / pos
 //   AX  hash (bucket index), scratch            DX  node, matchptr / best match
 //   R12 second node, then its matchptr          SI  length
+//   BP  seq->litrunlen_and_length (the literal run length; stored at a
+//       match and on return)
 // Locals: blockend-8(SP) = &in[in_max_block_end], seqend-16(SP) =
 // &sequences[FAST_SEQ_STORE_LENGTH].
+// Not as gcc compiles it: the literal run length is counted in a register
+// instead of in the sequence (2-4% faster on Silesia files with many
+// literals, EPYC 9454P).
 // As gcc does, the buckets are indexed by the hash itself (no mask: it is <
 // 2^15), bucket[0] is loaded zero-extended (MOVWLZX) and compared with the
 // cutoff in 16 bits (CMPW: both are mf_pos_t), and only a node in range is
@@ -99,6 +106,19 @@ lbl: \
 // * st (read, written) and the 16-byte frame.
 // C: deflate_compress_fastest (the inner loop of a block)
 TEXT ·fastestLoopAsm(SB), NOSPLIT, $16-48
+	// The body starts 40 bytes past a 64-byte boundary (PCALIGN $64 also
+	// aligns the function to 64), where it was measured. Left to the linker,
+	// it moves by 32 bytes when earlier code of the package changes size,
+	// which costs 1 to 2%. The padding is jumped over.
+	JMP  flbody
+	PCALIGN $64
+	LONG $0x90909090; LONG $0x90909090
+	LONG $0x90909090; LONG $0x90909090
+	LONG $0x90909090; LONG $0x90909090
+	LONG $0x90909090; LONG $0x90909090
+	LONG $0x90909090; LONG $0x90909090
+
+flbody:
 #define HTORD 15
 #include "compress_fastest_loop_amd64.h"
 #undef HTORD
@@ -106,21 +126,53 @@ TEXT ·fastestLoopAsm(SB), NOSPLIT, $16-48
 // fastestLoopNAsm (N = 11..14) is fastestLoopAsm with hash order N (not in
 // C: SetSmallInputTuning, small_input.go).
 TEXT ·fastestLoop11Asm(SB), NOSPLIT, $16-48
+	// body 8 bytes past a 64-byte boundary, as above
+	JMP  flbody
+	PCALIGN $64
+	LONG $0x90909090; LONG $0x90909090
+
+flbody:
 #define HTORD 11
 #include "compress_fastest_loop_amd64.h"
 #undef HTORD
 
 TEXT ·fastestLoop12Asm(SB), NOSPLIT, $16-48
+	// body 40 bytes past a 64-byte boundary, as above
+	JMP  flbody
+	PCALIGN $64
+	LONG $0x90909090; LONG $0x90909090
+	LONG $0x90909090; LONG $0x90909090
+	LONG $0x90909090; LONG $0x90909090
+	LONG $0x90909090; LONG $0x90909090
+	LONG $0x90909090; LONG $0x90909090
+
+flbody:
 #define HTORD 12
 #include "compress_fastest_loop_amd64.h"
 #undef HTORD
 
 TEXT ·fastestLoop13Asm(SB), NOSPLIT, $16-48
+	// body 8 bytes past a 64-byte boundary, as above
+	JMP  flbody
+	PCALIGN $64
+	LONG $0x90909090; LONG $0x90909090
+
+flbody:
 #define HTORD 13
 #include "compress_fastest_loop_amd64.h"
 #undef HTORD
 
 TEXT ·fastestLoop14Asm(SB), NOSPLIT, $16-48
+	// body 40 bytes past a 64-byte boundary, as above
+	JMP  flbody
+	PCALIGN $64
+	LONG $0x90909090; LONG $0x90909090
+	LONG $0x90909090; LONG $0x90909090
+	LONG $0x90909090; LONG $0x90909090
+	LONG $0x90909090; LONG $0x90909090
+	LONG $0x90909090; LONG $0x90909090
+
+flbody:
 #define HTORD 14
 #include "compress_fastest_loop_amd64.h"
 #undef HTORD
