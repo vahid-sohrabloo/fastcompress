@@ -316,7 +316,123 @@ on these pieces: speed is 0.92x to 1.06x of the same mode without it
 the output has the same size at 4, 16 and 64 KiB, in every one of the 12
 files too (levels 1 and 6). At 1 MiB the default levels 1 to 6 write
 0.03-0.25% more with it and the tuned levels the same. It pays on
-incompressible data (see the README).
+incompressible data.
+
+**Incompressible data, `SetSkipIncompressibleMode` (opt-in).** The same
+tool (gzip, one reused compressor, klauspost/compress/gzip at the same
+level number) on inputs that compress badly or not at all, cut into pieces
+of 4 KiB (256 pieces), 64 KiB (32) and 1 MiB (4, text 2): zstd output
+(`zstd -19` of 24 MiB of Silesia), gzip output (level 1, the same data),
+random bytes with a 16-byte copy from up to 2000 bytes back in every 256,
+base64 text of random bytes, dickens and random bytes in turns of 16 KiB,
+and dickens alone. Median of 16 runs on 2026-12-24 (eight on each of two
+cores; upper quartile and median agree within 3% on every row). Speeds are
+MB/s of input. Random bytes were measured too: same sizes as zstd output
+and speeds within 10% of it, except klauspost's level 6 at 1 MiB (5230
+against 6500 MB/s).
+
+| input | size | level | klauspost | default | `SkipSafe` | `SkipFast` | `SkipFast` against default / klauspost | output, % of input: klauspost / default / `SkipSafe` / `SkipFast` |
+|---|---|---|---|---|---|---|---|---|
+| zstd output | 4 KiB | 1 | 5390 | 250 | 249 | 4730 | 19x / 0.88x | 100.60 / 100.60 / 100.60 / 100.60 |
+| zstd output | 4 KiB | 6 | 1770 | 162 | 160 | 4360 | 27x / 2.47x | 100.60 / 100.60 / 100.60 / 100.60 |
+| zstd output | 4 KiB | 9 | 114 | 162 | 161 | 1110 | 6.9x / 9.8x | 100.60 / 100.60 / 100.60 / 100.60 |
+| zstd output | 64 KiB | 1 | 10200 | 159 | 389 | 14400 | 91x / 1.41x | 100.00 / 100.00 / 100.00 / 100.00 |
+| zstd output | 64 KiB | 6 | 7200 | 123 | 386 | 9590 | 78x / 1.33x | 100.00 / 100.00 / 100.00 / 100.00 |
+| zstd output | 64 KiB | 9 | 194 | 123 | 386 | 1200 | 9.8x / 6.2x | 100.00 / 100.00 / 100.00 / 100.00 |
+| zstd output | 1 MiB | 1 | 9050 | 149 | 774 | 15500 | 104x / 1.71x | 100.00 / 100.00 / 100.00 / 100.00 |
+| zstd output | 1 MiB | 6 | 6500 | 111 | 773 | 7090 | 64x / 1.09x | 100.00 / 100.00 / 100.00 / 100.00 |
+| zstd output | 1 MiB | 9 | 200 | 111 | 774 | 1150 | 10x / 5.7x | 100.00 / 100.00 / 100.00 / 100.00 |
+| gzip output | 4 KiB | 1 | 4710 | 248 | 248 | 3650 | 15x / 0.77x | 100.60 / 100.50 / 100.50 / 100.50 |
+| gzip output | 4 KiB | 6 | 1700 | 161 | 159 | 3030 | 19x / 1.78x | 100.60 / 100.50 / 100.50 / 100.50 |
+| gzip output | 4 KiB | 9 | 112 | 161 | 161 | 953 | 5.9x / 8.5x | 100.60 / 100.50 / 100.50 / 100.50 |
+| gzip output | 64 KiB | 1 | 10200 | 155 | 249 | 14500 | 93x / 1.42x | 100.00 / 99.87 / 99.87 / 100.00 |
+| gzip output | 64 KiB | 6 | 4480 | 120 | 219 | 5300 | 44x / 1.18x | 100.00 / 99.85 / 99.86 / 100.00 |
+| gzip output | 64 KiB | 9 | 170 | 120 | 219 | 745 | 6.2x / 4.4x | 99.89 / 99.85 / 99.86 / 99.97 |
+| gzip output | 1 MiB | 1 | 9260 | 144 | 231 | 15700 | 109x / 1.70x | 100.00 / 99.88 / 99.90 / 100.00 |
+| gzip output | 1 MiB | 6 | 3610 | 109 | 197 | 5080 | 47x / 1.41x | 100.00 / 99.86 / 99.87 / 100.00 |
+| gzip output | 1 MiB | 9 | 163 | 109 | 198 | 809 | 7.4x / 5.0x | 99.92 / 99.86 / 99.87 / 99.97 |
+| random with sparse repeats | 4 KiB | 1 | 757 | 215 | 212 | 1620 | 7.6x / 2.15x | 100.60 / 97.72 / 97.72 / 100.30 |
+| random with sparse repeats | 4 KiB | 6 | 214 | 148 | 147 | 1060 | 7.2x / 5.0x | 100.60 / 97.73 / 97.73 / 100.30 |
+| random with sparse repeats | 4 KiB | 9 | 90 | 147 | 148 | 157 | 1.06x / 1.75x | 97.75 / 97.73 / 97.73 / 98.07 |
+| random with sparse repeats | 64 KiB | 1 | 805 | 154 | 146 | 14400 | 94x / 18x | 100.00 / 95.02 / 95.02 / 100.00 |
+| random with sparse repeats | 64 KiB | 6 | 131 | 120 | 115 | 936 | 7.8x / 7.2x | 100.00 / 95.03 / 95.03 / 99.69 |
+| random with sparse repeats | 64 KiB | 9 | 93 | 120 | 115 | 81 | 0.68x / 0.87x | 95.06 / 95.03 / 95.03 / 95.03 |
+| random with sparse repeats | 1 MiB | 1 | 775 | 144 | 142 | 15600 | 108x / 20x | 100.00 / 94.91 / 94.91 / 100.00 |
+| random with sparse repeats | 1 MiB | 6 | 100 | 109 | 108 | 509 | 4.7x / 5.1x | 100.00 / 94.89 / 94.89 / 99.61 |
+| random with sparse repeats | 1 MiB | 9 | 84 | 109 | 108 | 65 | 0.59x / 0.76x | 94.94 / 94.89 / 94.89 / 94.93 |
+| base64 of random | 4 KiB | 1 | 5420 | 250 | 250 | 248 | 0.99x / 0.05x | 100.60 / 76.16 / 76.16 / 76.16 |
+| base64 of random | 4 KiB | 6 | 1740 | 162 | 161 | 161 | 0.99x / 0.09x | 100.40 / 76.16 / 76.16 / 76.16 |
+| base64 of random | 4 KiB | 9 | 114 | 162 | 162 | 161 | 0.99x / 1.41x | 76.17 / 76.16 / 76.16 / 76.16 |
+| base64 of random | 64 KiB | 1 | 10200 | 149 | 149 | 148 | 0.99x / 0.01x | 100.00 / 75.24 / 75.24 / 75.24 |
+| base64 of random | 64 KiB | 6 | 7210 | 118 | 117 | 117 | 1.00x / 0.02x | 100.00 / 75.24 / 75.24 / 75.24 |
+| base64 of random | 64 KiB | 9 | 113 | 118 | 118 | 117 | 0.99x / 1.03x | 75.28 / 75.24 / 75.24 / 75.24 |
+| base64 of random | 1 MiB | 1 | 9290 | 139 | 139 | 138 | 0.99x / 0.01x | 100.00 / 75.21 / 75.21 / 75.21 |
+| base64 of random | 1 MiB | 6 | 4920 | 108 | 108 | 107 | 1.00x / 0.02x | 99.62 / 75.18 / 75.18 / 75.18 |
+| base64 of random | 1 MiB | 9 | 95 | 108 | 108 | 107 | 0.99x / 1.13x | 75.24 / 75.18 / 75.18 / 75.18 |
+| text and random, 16 KiB runs | 64 KiB | 1 | 226 | 170 | 170 | 226 | 1.33x / 1.00x | 79.30 / 76.95 / 76.95 / 71.99 |
+| text and random, 16 KiB runs | 64 KiB | 6 | 148 | 101 | 95 | 106 | 1.04x / 0.71x | 76.27 / 71.76 / 71.76 / 71.03 |
+| text and random, 16 KiB runs | 64 KiB | 9 | 55 | 80 | 71 | 82 | 1.02x / 1.49x | 74.76 / 71.56 / 71.50 / 70.72 |
+| text and random, 16 KiB runs | 1 MiB | 1 | 220 | 163 | 163 | 286 | 1.75x / 1.30x | 78.64 / 76.26 / 76.26 / 71.67 |
+| text and random, 16 KiB runs | 1 MiB | 6 | 143 | 93 | 78 | 97 | 1.04x / 0.68x | 75.42 / 71.61 / 71.52 / 70.26 |
+| text and random, 16 KiB runs | 1 MiB | 9 | 50 | 73 | 61 | 70 | 0.97x / 1.40x | 74.28 / 71.33 / 71.29 / 70.01 |
+| text (dickens) | 4 KiB | 1 | 181 | 161 | 161 | 160 | 1.00x / 0.88x | 51.30 / 48.92 / 48.92 / 48.92 |
+| text (dickens) | 4 KiB | 6 | 111 | 94 | 94 | 94 | 1.00x / 0.85x | 48.69 / 48.00 / 48.00 / 48.00 |
+| text (dickens) | 4 KiB | 9 | 53 | 84 | 84 | 84 | 1.00x / 1.60x | 47.89 / 47.83 / 47.83 / 47.83 |
+| text (dickens) | 64 KiB | 1 | 186 | 220 | 218 | 218 | 0.99x / 1.18x | 44.22 / 42.33 / 42.33 / 42.33 |
+| text (dickens) | 64 KiB | 6 | 104 | 87 | 86 | 87 | 0.99x / 0.83x | 40.49 / 39.10 / 39.10 / 39.10 |
+| text (dickens) | 64 KiB | 9 | 24 | 50 | 50 | 49 | 0.99x / 2.01x | 39.05 / 38.78 / 38.78 / 38.78 |
+| text (dickens) | 1 MiB | 1 | 184 | 230 | 229 | 228 | 0.99x / 1.24x | 43.02 / 41.07 / 41.07 / 41.07 |
+| text (dickens) | 1 MiB | 6 | 105 | 85 | 85 | 84 | 1.00x / 0.80x | 38.76 / 37.47 / 37.47 / 37.47 |
+| text (dickens) | 1 MiB | 9 | 21 | 44 | 43 | 44 | 1.00x / 2.13x | 37.21 / 36.97 / 36.97 / 36.97 |
+
+`SkipFast` stores what its sample finds incompressible, so the sparse
+repeats cost 2.6-5.4% at levels 1 and 6 (klauspost stores that input too)
+and gzip output 0.1-0.15%. At level 9 it keeps the size of that input but
+runs at 0.6x to 0.7x of the default from 64 KiB on. At level 1 on 4 KiB
+klauspost is faster on incompressible data (0.8x to 0.9x). On the text and
+random mix `SkipFast` writes 1-6% less than the default, and `SkipSafe`
+runs 7-17% slower than the default at levels 6 and 9 for the same size.
+`SkipSafe` gains nothing at 4 KiB.
+
+With `SetSmallInputTuning` (levels 1 and 6; `SkipSafe` turns the tuned
+searches off, so it is not listed):
+
+| input | size | level | tuned | tuned, `SkipFast` | output, % of input: default / tuned / tuned, `SkipFast` |
+|---|---|---|---|---|---|
+| zstd output | 4 KiB | 1 | 4200 | 4730 | 100.60 / 100.60 / 100.60 |
+| zstd output | 4 KiB | 6 | 2400 | 4360 | 100.60 / 100.60 / 100.60 |
+| zstd output | 64 KiB | 1 | 14800 | 14500 | 100.00 / 100.00 / 100.00 |
+| zstd output | 64 KiB | 6 | 11300 | 9490 | 100.00 / 100.00 / 100.00 |
+| zstd output | 1 MiB | 1 | 15500 | 15500 | 100.00 / 100.00 / 100.00 |
+| zstd output | 1 MiB | 6 | 13000 | 7190 | 100.00 / 100.00 / 100.00 |
+| gzip output | 4 KiB | 1 | 3800 | 4190 | 100.50 / 100.60 / 100.60 |
+| gzip output | 4 KiB | 6 | 2260 | 3840 | 100.50 / 100.50 / 100.50 |
+| gzip output | 64 KiB | 1 | 14700 | 14500 | 99.87 / 100.00 / 100.00 |
+| gzip output | 64 KiB | 6 | 11200 | 9430 | 99.85 / 100.00 / 100.00 |
+| gzip output | 1 MiB | 1 | 15800 | 15700 | 99.88 / 100.00 / 100.00 |
+| gzip output | 1 MiB | 6 | 13000 | 6920 | 99.86 / 100.00 / 100.00 |
+| random with sparse repeats | 4 KiB | 1 | 1430 | 3390 | 97.72 / 100.40 / 100.50 |
+| random with sparse repeats | 4 KiB | 6 | 673 | 2380 | 97.73 / 100.20 / 100.50 |
+| random with sparse repeats | 64 KiB | 1 | 13000 | 14400 | 95.02 / 100.00 / 100.00 |
+| random with sparse repeats | 64 KiB | 6 | 2640 | 3330 | 95.03 / 99.93 / 99.99 |
+| random with sparse repeats | 1 MiB | 1 | 14400 | 15600 | 94.91 / 100.00 / 100.00 |
+| random with sparse repeats | 1 MiB | 6 | 7920 | 7240 | 94.89 / 100.00 / 100.00 |
+| base64 of random | 4 KiB | 1 | 619 | 603 | 76.16 / 76.14 / 76.14 |
+| base64 of random | 4 KiB | 6 | 550 | 540 | 76.16 / 76.14 / 76.14 |
+| base64 of random | 64 KiB | 1 | 904 | 899 | 75.24 / 75.24 / 75.24 |
+| base64 of random | 64 KiB | 6 | 880 | 875 | 75.24 / 75.24 / 75.24 |
+| base64 of random | 1 MiB | 1 | 923 | 922 | 75.21 / 75.20 / 75.20 |
+| base64 of random | 1 MiB | 6 | 904 | 906 | 75.18 / 75.20 / 75.20 |
+| text and random, 16 KiB runs | 64 KiB | 1 | 362 | 361 | 76.95 / 78.35 / 78.35 |
+| text and random, 16 KiB runs | 64 KiB | 6 | 222 | 221 | 71.76 / 76.10 / 76.10 |
+| text and random, 16 KiB runs | 1 MiB | 1 | 308 | 308 | 76.26 / 78.74 / 78.74 |
+| text and random, 16 KiB runs | 1 MiB | 6 | 218 | 218 | 71.61 / 75.17 / 75.17 |
+| text (dickens) | 4 KiB | 1 | 200 | 199 | 48.92 / 49.91 / 49.91 |
+| text (dickens) | 4 KiB | 6 | 129 | 128 | 48.00 / 48.37 / 48.37 |
+| text (dickens) | 64 KiB | 1 | 245 | 244 | 42.33 / 44.58 / 44.58 |
+| text (dickens) | 64 KiB | 6 | 125 | 124 | 39.10 / 40.26 / 40.26 |
+| text (dickens) | 1 MiB | 1 | 209 | 209 | 41.07 / 42.08 / 42.08 |
+| text (dickens) | 1 MiB | 6 | 124 | 124 | 37.47 / 38.56 / 38.56 |
 
 **arm64.** On an arm64 server core (the same method on dickens, mozilla,
 ooffice, xml and x-ray whole; libdeflate built from source with gcc -O2),
