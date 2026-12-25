@@ -274,7 +274,7 @@ def overview(zc, zd, gz, lc, ld, outdir):
         style(ax)
         ax.grid(False, axis="x")
     axes[0].set_ylabel("speed, % of the C library (geometric mean)")
-    axes[0].set_ylim(0, 125)
+    axes[0].set_ylim(0, 140)
     fig.legend(frameon=False, loc="lower center", ncol=4, bbox_to_anchor=(0.5, -0.01))
     fig.suptitle("Speed against the C library each package ports (one core, higher is better)", fontsize=11)
     fig.tight_layout(rect=(0, 0.07, 1, 1))
@@ -417,12 +417,17 @@ def headline(zc, zd, gz, lc, ld, sweep, outdir):
             for lib, v in [("ours", 100.0)] + bars:
                 ax.bar(x, v, 0.8, color=COLORS[lib], label=labels[lib] if lib not in seen else None)
                 seen.add(lib)
-                ax.annotate(f"{v:.0f}%", (x, v), textcoords="offset points", xytext=(0, 2),
-                            ha="center", fontsize=8, fontweight="bold" if lib == "ours" else None)
+                # Ours is the 100% line: a label on its bar would run into
+                # its neighbour's, which is often within a few percent.
+                if lib != "ours":
+                    ax.annotate(f"{v:.0f}%", (x, v), textcoords="offset points", xytext=(0, 2),
+                                ha="center", fontsize=8)
                 x += 1
             ticks.append(((start + x - 1) / 2, name))
             x += 0.8
         ax.axhline(100, color=COLORS["ours"], linewidth=1, linestyle="--")
+        ax.annotate("fastcompress = 100%", (x - 0.9, 100), textcoords="offset points", xytext=(0, 18),
+                    ha="right", fontsize=8, fontweight="bold", color=COLORS["ours"])
         ax.set_xticks([t for t, _ in ticks], [n for _, n in ticks])
         ax.set_title(title, fontsize=11)
         style(ax)
