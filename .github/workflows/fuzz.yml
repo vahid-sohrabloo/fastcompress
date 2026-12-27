@@ -25,10 +25,11 @@ jobs:
       matrix:
         runner: [ubuntu-latest, ubuntu-24.04-arm]
         asm: ["on", "off", nobmi2]
-        # deflate = the gzip/DEFLATE packages, lz4 = the lz4 package, zstd =
+        # deflate = internal/deflate, gzip = the other gzip/DEFLATE packages
+        # (flate, gzip, zlib, internal/adler32), lz4 = the lz4 package, zstd =
         # every other package. A job is limited to 360 minutes, so with the
         # setup a suite holds at most 35 targets at 10m each.
-        suite: [zstd, lz4, deflate]
+        suite: [zstd, lz4, deflate, gzip]
         exclude:
           # BMI2 is x86 only: on arm64 nobmi2 is the same run as on.
           - runner: ubuntu-24.04-arm
@@ -67,12 +68,14 @@ jobs:
           FASTCOMPRESS_FUZZ_ASM: ${{ matrix.asm }}
           SUITE: ${{ matrix.suite }}
         run: |
-          deflate='/(flate|gzip|zlib|internal/deflate|internal/deflatetest|internal/adler32)$'
+          deflate='/internal/deflate$'
+          gzip='/(flate|gzip|zlib|internal/deflatetest|internal/adler32)$'
           lz4='/lz4$'
           case "$SUITE" in
             deflate) sel=(grep -E "$deflate") ;;
+            gzip) sel=(grep -E "$gzip") ;;
             lz4) sel=(grep -E "$lz4") ;;
-            *) sel=(grep -Ev "$deflate|$lz4") ;;
+            *) sel=(grep -Ev "$deflate|$gzip|$lz4") ;;
           esac
           args=()
           for p in $(go list ./... | "${sel[@]}"); do args+=(-p "$p"); done
