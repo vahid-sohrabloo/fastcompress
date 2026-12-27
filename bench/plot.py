@@ -345,6 +345,7 @@ def frontier_panel(ax, best, codec, libs, labels, seen, speedups):
     if True:
         ours = sorted((v[1], v[0], k[2]) for k, v in best.items() if k[:2] == (codec, "ours"))
         lo, hi = float("inf"), 0
+        notes = []
         for lib in libs:
             pts = sorted(((v[1], v[0], k[2]) for k, v in best.items() if k[:2] == (codec, lib)), key=lambda p: p[0])
             # Drop a library's own dominated points (a level that is slower than
@@ -363,14 +364,28 @@ def frontier_panel(ax, best, codec, libs, labels, seen, speedups):
             for r, v, lvl in pts:
                 x = ours_speed_at(ours, r) / v
                 speedups.setdefault((codec, lib), []).append(x)
-                ax.annotate(f"{x:.1f}x", (r, v), textcoords="offset points", xytext=(5, -10),
-                            fontsize=7, color=COLORS[lib])
+                notes.append((lib, r, v, f"{x:.1f}x"))
         ax.set_yscale("log")
         ticks = [t for t in (1, 2, 3, 5, 10, 20, 30, 50, 100, 200, 300, 500, 1000, 2000) if lo / 1.5 <= t <= hi * 1.5]
         ax.set_yticks(ticks, [str(t) for t in ticks])
         ax.yaxis.set_minor_formatter(matplotlib.ticker.NullFormatter())
         ax.set_xlabel("compression ratio (higher is better)")
         style(ax)
+        # The curves fall to the right, so a label above and right of its
+        # point, or below and left, is clear of its own line. compress/flate
+        # runs just under klauspost and takes the lower side; a point within
+        # a label's height of the last one takes the other side.
+        ax.margins(x=0.11)  # room for the leftmost label
+        last = {}
+        for lib, r, v, text in notes:
+            up = lib != "stdlib"
+            px = ax.transData.transform((r, v))
+            if lib in last and math.hypot(*(px - last[lib][0])) < 14:
+                up = not last[lib][1]
+            last[lib] = (px, up)
+            ax.annotate(text, (r, v), textcoords="offset points", xytext=(4, 3) if up else (-4, -3),
+                        ha="left" if up else "right", va="bottom" if up else "top",
+                        fontsize=7, color=COLORS[lib])
 
 
 def headline(zc, zd, gz, lc, ld, sweep, outdir):
