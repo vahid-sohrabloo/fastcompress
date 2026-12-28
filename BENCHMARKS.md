@@ -223,7 +223,11 @@ is the median of five interleaved runs of `bench/gzip/compare.sh` (one
 `-n 1` pass over every row per round; compression and decompression from
 separate runs): compression measured on 2026-12-25 (three rounds on one
 core, two on another), decompression on 2026-12-23 and 2026-12-24; amd64
-assembly on.
+assembly on. One row is the exception: at level 1 on `osdb` two of the five
+rounds were disturbed (their median put us at 98.6% of libdeflate), so its
+libdeflate and fastcompress speeds are the medians of five interleaved runs
+of that row alone on 2026-12-27 (104.6%); `compress/flate` and klauspost
+keep their medians of the first five rounds there.
 Treat differences of a few percent as noise. The Go standard
 library and klauspost have no levels 10 to 12.
 
@@ -348,8 +352,8 @@ on incompressible data.
 tool (gzip, one reused compressor, klauspost/compress/gzip at the same
 level number) on inputs that compress badly or not at all, cut into pieces
 of 4 KiB (256 pieces), 64 KiB (32) and 1 MiB (4, text 2): zstd output
-(`zstd -19` of 24 MiB of Silesia: the 1 MiB pieces of the runs above, in
-file order), gzip output (level 1, the same data),
+(24 MiB of Silesia at level 19, built as below), gzip output (level 1, the
+same 24 MiB),
 random bytes with a 16-byte copy from up to 2000 bytes back in every 256,
 base64 text of random bytes, dickens and random bytes in turns of 16 KiB,
 and dickens alone. Median of 20 runs on 2026-12-25 (ten on each of two
@@ -357,6 +361,18 @@ cores, every row from the same runs; upper quartile and median agree
 within 3% on every row). Speeds are MB/s of input. Random bytes were
 measured too: same sizes as zstd output and speeds within 10% of it,
 except klauspost's level 6 at 64 KiB (7110 against 4450 MB/s).
+
+The zstd output is made with the zstd 1.5.7 CLI from two 1 MiB pieces of
+each Silesia file, its first and its middle one, in this order:
+
+```sh
+cd bench/corpus/silesia
+for f in dickens mozilla mr nci ooffice osdb reymont samba sao webster xml x-ray; do
+  head -c 1048576 $f
+  tail -c +$((($(stat -c %s $f) - 1048576) / 2 + 1)) $f | head -c 1048576
+done | zstd -19 -T1 > silesia24.zst
+# sha256 5625313340e94ce7ead17bfb62efa821bfb970c1a01c35d3a69b52c5a0ed9758
+```
 
 | input | size | level | klauspost | default | `SkipSafe` | `SkipFast` | `SkipFast` against default / klauspost | output, % of input: klauspost / default / `SkipSafe` / `SkipFast` |
 |---|---|---|---|---|---|---|---|---|
@@ -420,8 +436,9 @@ klauspost is faster on incompressible data (0.8x). On the text and
 random mix `SkipFast` writes 1-6% less than the default, and `SkipSafe`
 runs 5-17% slower than the default at levels 6 and 9 for the same size.
 At 4 KiB `SkipSafe` neither gains nor costs anything (0.98x to 1.02x of
-the default), and neither does `SkipFast` on the 4 KiB inputs it does not
-store (base64, text, and the sparse repeats at level 9: 0.99x to 1.04x).
+the default), and neither does `SkipFast` on base64 and text (0.99x to
+1.00x). On 4 KiB of sparse repeats at level 9 `SkipFast` runs at 1.04x of
+the default and writes 0.3% more (98.07% against 97.73% of the input).
 
 With `SetSmallInputTuning` (levels 1 and 6; `SkipSafe` turns the tuned
 searches off, so it is not listed):
