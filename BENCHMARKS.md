@@ -90,7 +90,7 @@ libraries have no levels 10 to 12; [details](#deflate-gzip-and-zlib)):
 
 | level | compression: ours / `compress/flate` / klauspost | ratio: libdeflate and ours / the other two | decompression: ours / `compress/flate` / klauspost |
 |---|---|---|---|
-| 1 | 106.8% / 88.5% / 105.6% | 2.810 / 2.592 | 101.6% / 22.9% / 30.7% |
+| 1 | 106.8% / 88.6% / 105.7% | 2.810 / 2.592 | 101.6% / 22.9% / 30.7% |
 | 3 | 109.6% / 108.1% / 129.1% | 2.950 / 2.755 | 101.5% / 22.2% / 29.4% |
 | 6 | 119.9% / 106.7% / 126.6% | 3.097 / 2.973 | 101.0% / 23.0% / 30.5% |
 | 9 | 149.7% / 54.7% / 63.7% | 3.147 / 3.095 | 100.5% / 23.4% / 31.1% |
@@ -224,10 +224,9 @@ is the median of five interleaved runs of `bench/gzip/compare.sh` (one
 separate runs): compression measured on 2026-12-25 (three rounds on one
 core, two on another), decompression on 2026-12-23 and 2026-12-24; amd64
 assembly on. One row is the exception: at level 1 on `osdb` two of the five
-rounds were disturbed (their median put us at 98.6% of libdeflate), so its
-libdeflate and fastcompress speeds are the medians of five interleaved runs
-of that row alone on 2026-12-27 (104.6%); `compress/flate` and klauspost
-keep their medians of the first five rounds there.
+rounds were disturbed (their median put us at 98.6% of libdeflate), so that
+row is from five interleaved runs of all four libraries on 2026-12-28, on
+the same cores and with the same binaries (104.7%).
 Treat differences of a few percent as noise. The Go standard
 library and klauspost have no levels 10 to 12.
 
@@ -246,7 +245,7 @@ only around those ranges (see the README).
 
 | level | ours, % of libdeflate's speed (geomean) | ours, lowest row | Go `compress/flate`, % of libdeflate | klauspost, % of libdeflate | ratio, libdeflate and ours | ratio, `compress/flate` and klauspost |
 |---|---|---|---|---|---|---|
-| 1 | 106.8% | 103.4% (reymont) | 88.5% | 105.6% | 2.810 | 2.592 |
+| 1 | 106.8% | 103.4% (reymont) | 88.6% | 105.7% | 2.810 | 2.592 |
 | 3 | 109.6% | 103.2% (x-ray) | 108.1% | 129.1% | 2.950 | 2.755 |
 | 6 | 119.9% | 103.0% (x-ray) | 106.7% | 126.6% | 3.097 | 2.973 |
 | 9 | 149.7% | 105.9% (x-ray) | 54.7% | 63.7% | 3.147 | 3.095 |
@@ -366,11 +365,12 @@ The zstd output is made with the zstd 1.5.7 CLI from two 1 MiB pieces of
 each Silesia file, its first and its middle one, in this order:
 
 ```sh
-cd bench/corpus/silesia
+# outside bench/corpus/silesia, whose files are all benchmark inputs
 for f in dickens mozilla mr nci ooffice osdb reymont samba sao webster xml x-ray; do
-  head -c 1048576 $f
-  tail -c +$((($(stat -c %s $f) - 1048576) / 2 + 1)) $f | head -c 1048576
-done | zstd -19 -T1 > silesia24.zst
+  s=bench/corpus/silesia/$f
+  head -c 1048576 $s
+  tail -c +$((($(stat -c %s $s) - 1048576) / 2 + 1)) $s | head -c 1048576
+done | zstd -19 -T1 > /dev/shm/silesia24.zst
 # sha256 5625313340e94ce7ead17bfb62efa821bfb970c1a01c35d3a69b52c5a0ed9758
 ```
 
