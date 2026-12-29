@@ -5,12 +5,14 @@
 // branch, with lz_extend (lib/matchfinder_common.h) and the window slide
 // (hc_matchfinder_slide_window = matchfinder_rebase of the whole struct, NEON)
 // written in: the HCSEARCH macro of hc_matchfinder_amd64.s step for step, as
-// a Go-callable routine (the compressor loops stay in Go on arm64).
+// a Go-callable routine, and the per-position loops of the greedy and lazy
+// compressors around it (greedyLoopAsm, lazyLoopAsm).
 // Semantics are those of hcMatchfinder.longestMatch (the Go reference,
 // statement for statement).
 //
 // Preemption: hcLongestMatchAsm is NOSPLIT assembly; one call walks at most
 // max_search_depth nodes and slides the 256 KiB matchfinder at most once.
+// The loops return at the latest at the end of a block.
 
 #include "textflag.h"
 
@@ -32,7 +34,7 @@
 	JMP   out
 
 // hcSearch: the search (hc_matchfinder_longest_match) with a register
-// interface, for hcLongestMatchAsm and lazyLoopAsm. In: R0 mf, R1 strptr,
+// interface, for hcLongestMatchAsm, greedyLoopAsm and lazyLoopAsm. In: R0 mf, R1 strptr,
 // R2 in_base, R4 max_search_depth, R5 best_len, R6 / R7 next_hashes[0] /
 // [1] (masked to 15 / 16 bits), R15 max_len, R16 nice_len, R17 the lz_hash
 // multiplier, R20 &nextTab, R21 &hash4Tab. Out: R5 best_len, R8
@@ -40,149 +42,26 @@
 // hashes. Clobbers R3, R4, R9-R14, R19, V0-V5.
 //
 // BOUNDS: as hcLongestMatchAsm's (the same accesses).
+//
+// hcSearchNoH3 is hcSearch without hash3 (hc_nohash3.go; best_len >= 3), and
+// hcSearchBias / hcSearchBiasNoH3 are the two for a biased run
+// (matchfinder_bias.go): R3 is the cutoff, an input that is kept, and the
+// window never slides.
+#define HC3ON
 TEXT hcSearch<>(SB), NOSPLIT|NOFRAME, $0
-	SUB  R2, R1, R13             // cur_pos
-	CMP  $0x8000, R13
-	BNE  noslide
-	// the slide: each int16 x becomes x - 0x8000 saturated (C:
-	// vqsubq_s16), computed as umin(x, 0x8000) | 0x8000 on the bits
-	MOVD  $0x8000, R14
-	VDUP  R14, V5.H8
-	MOVD  R0, R14
-	MOVD  $4096, R19
+#include "hc_search_arm64.h"
 
-slide:
-	VLD1  (R14), [V0.H8, V1.H8, V2.H8, V3.H8]
-	VUMIN V5.H8, V0.H8, V0.H8
-	VUMIN V5.H8, V1.H8, V1.H8
-	VUMIN V5.H8, V2.H8, V2.H8
-	VUMIN V5.H8, V3.H8, V3.H8
-	VORR  V5.B16, V0.B16, V0.B16
-	VORR  V5.B16, V1.B16, V1.B16
-	VORR  V5.B16, V2.B16, V2.B16
-	VORR  V5.B16, V3.B16, V3.B16
-	VST1.P [V0.H8, V1.H8, V2.H8, V3.H8], 64(R14)
-	SUBS  $1, R19, R19
-	BNE   slide
-	ADD   $0x8000, R2, R2
-	MOVD  ZR, R13
+#define HCBIAS
+TEXT hcSearchBias<>(SB), NOSPLIT|NOFRAME, $0
+#include "hc_search_arm64.h"
 
-noslide:
-	MOVD  R1, R8                 // best_matchptr
-	SUBW  $0x8000, R13, R3
-	SXTH  R3, R3                 // cutoff
-	CMPW  $5, R15
-	BLO   out                    // max_len < 5
-	MOVH  (R0)(R6<<1), R12       // cur_node3
-	MOVH  (R21)(R7<<1), R10      // cur_node4
-	MOVH  R13, (R0)(R6<<1)       // hash3Tab[hash3] = cur_pos
-	MOVH  R13, (R21)(R7<<1)      // hash4Tab[hash4] = cur_pos
-	ANDW  $0x7FFF, R13, R14
-	MOVH  R10, (R20)(R14<<1)     // nextTab[cur_pos & 0x7FFF] = cur_node4
-	MOVWU 1(R1), R14
-	ANDW  $0xFFFFFF, R14, R6
-	MULW  R17, R6, R6
-	LSRW  $17, R6, R6            // next_hashes[0]
-	MULW  R17, R14, R7
-	LSRW  $16, R7, R7            // next_hashes[1]
-	ADD   R6<<1, R0, R14
-	PRFM  (R14), PSTL1KEEP
-	ADD   R7<<1, R21, R14
-	PRFM  (R14), PSTL1KEEP
-	CMPW  $4, R5
-	BHS   have4
-	CMP   R3, R12
-	BLE   out                    // cur_node3 <= cutoff
-	MOVWU (R1), R9               // seq4
-	CMPW  $3, R5
-	BHS   check4
-	MOVWU (R2)(R12), R14
-	EORW  R9, R14, R14
-	ANDW  $0xFFFFFF, R14, R14
-	CBNZW R14, check4
-	MOVD  $3, R5
-	ADD   R2, R12, R8
+#undef HC3ON
+TEXT hcSearchBiasNoH3<>(SB), NOSPLIT|NOFRAME, $0
+#include "hc_search_arm64.h"
 
-check4:
-	CMP   R3, R10
-	BLE   out                    // cur_node4 <= cutoff
-	PCALIGN $32
-
-loop4:
-	SXTH  R10, R11
-	ADD   R2, R11, R11           // matchptr
-	MOVWU (R11), R14
-	CMPW  R9, R14
-	BEQ   candidate
-	NEXTNODE(loop4, out)
-
-have4:
-	CMP   R3, R10
-	BLE   out
-	CMPW  R16, R5
-	BHS   out                    // best_len >= nice_len
-	MOVWU (R1), R9
-
-newBest:
-	ADD   R5, R1, R14
-	MOVWU -3(R14), R12           // the 4 bytes ending at strptr+best_len
-	PCALIGN $32
-
-loop5:
-	SXTH  R10, R11
-	ADD   R2, R11, R11           // matchptr
-	ADD   R5, R11, R14
-	MOVWU -3(R14), R14
-	CMPW  R12, R14
-	BNE   next5
-	MOVWU (R11), R14
-	CMPW  R9, R14
-	BEQ   candidate
-
-next5:
-	NEXTNODE(loop5, out)
-
-candidate:
-	// R13 = lz_extend(strptr, matchptr, 4, max_len)
-	MOVD $4, R13
-
-ext8:
-	ADD   $8, R13, R14
-	CMPW  R15, R14
-	BHI   ext1
-	MOVD  (R11)(R13), R14
-	MOVD  (R1)(R13), R19
-	EOR   R19, R14, R14
-	CBNZ  R14, extDiff
-	ADD   $8, R13, R13
-	JMP   ext8
-
-ext1:
-	CMPW  R15, R13
-	BHS   extended
-	MOVBU (R11)(R13), R14
-	MOVBU (R1)(R13), R19
-	CMPW  R14, R19
-	BNE   extended
-	ADD   $1, R13, R13
-	JMP   ext1
-
-extDiff:
-	RBIT  R14, R14
-	CLZ   R14, R14
-	ADD   R14>>3, R13, R13
-
-extended:
-	CMPW  R5, R13
-	BLS   next5                  // not longer
-	MOVD  R13, R5                // the new longest match
-	MOVD  R11, R8
-	CMPW  R16, R5
-	BHS   out                    // best_len >= nice_len
-	NEXTNODE(newBest, out)
-
-out:
-	RET
+#undef HCBIAS
+TEXT hcSearchNoH3<>(SB), NOSPLIT|NOFRAME, $0
+#include "hc_search_arm64.h"
 
 // func hcLongestMatchAsm(mf *hcMatchfinder, in []byte, inBase *int, inNext int,
 //	bestLen, maxLen, niceLen, maxSearchDepth uint32, nextHashes *[2]uint32) (length, offset uint32)
@@ -267,7 +146,7 @@ TEXT ·hcLongestMatchAsm(SB), NOSPLIT, $16-80
 #define OBS_MATCH 32
 #define OBS_NUM 80
 
-// The lazy loop's frame slots (offsets from RSP).
+// The frame slots of the greedy and lazy loops (offsets from RSP).
 #define L_BLOCKBEGIN 8
 #define L_RECALC 16
 #define L_SEQEND 24
@@ -277,6 +156,7 @@ TEXT ·hcLongestMatchAsm(SB), NOSPLIT, $16-80
 #define L_CURLEN 56
 #define L_CUROFF 64
 #define L_CNT 72
+#define L_CUT 80
 
 // INC32(base, idx): (*uint32)(base + idx*4)++. Clobbers R19.
 #define INC32(base, idx) \
@@ -302,17 +182,29 @@ TEXT ·hcLongestMatchAsm(SB), NOSPLIT, $16-80
 	MOVD R13, R16; \
 lbl:
 
-// LLIT(off): deflate_choose_literal(c, in_next[off], true, seq). Clobbers
-// R12-R14, R19.
-#define LLIT(off) \
-	MOVBU off(R1), R12; \
-	INC32(R22, R12); \
+// OBSLIT1: observe_literal(R12); OBSMATCH1: observe_match(R5). OBSLIT and
+// OBSMATCH are these, or nothing in the biased loops.
+#define OBSLIT1 \
 	LSRW  $5, R12, R13; \
 	ANDW  $6, R13, R13; \
 	ANDW  $1, R12, R12; \
 	ORRW  R12, R13, R13; \
 	INC32(R23, R13); \
-	INCOBS; \
+	INCOBS
+
+#define OBSMATCH1 \
+	CMPW  $9, R5; \
+	CSETW HS, R13; \
+	ADD   $OBS_MATCH, R23, R3; \
+	INC32(R3, R13); \
+	INCOBS
+
+// LLIT(off): deflate_choose_literal(c, in_next[off], true, seq). Clobbers
+// R12-R14, R19.
+#define LLIT(off) \
+	MOVBU off(R1), R12; \
+	INC32(R22, R12); \
+	OBSLIT; \
 	MOVWU (R24), R14; \
 	ADDW  $1, R14, R14; \
 	MOVW  R14, (R24)
@@ -334,11 +226,7 @@ lbl:
 	INC32(R3, R13); \
 	ADD   $FREQ_OFF, R22, R3; \
 	INC32(R3, R14); \
-	CMPW  $9, R5; \
-	CSETW HS, R13; \
-	ADD   $OBS_MATCH, R23, R3; \
-	INC32(R3, R13); \
-	INCOBS; \
+	OBSMATCH; \
 	LSLW  $23, R5, R13; \
 	MOVWU (R24), R3; \
 	ORRW  R13, R3, R3; \
@@ -367,18 +255,10 @@ lbl:
 	CMPW  $thr, R14; \
 	BLE   nl
 
-// LSKIP(lp, sl, ns, dn): hc_matchfinder_skip_bytes(in_next, R4 count >= 1)
-// (nothing if count + 5 > in_end - in_next), then in_next += count.
-// Clobbers R3, R4, R12-R14, R19, V0-V5.
-#define LSKIP(lp, sl, ns, dn) \
-	MOVD  R4, L_CNT(RSP); \
-	ADD   R4, R1, R13; \
-	ADD   $5, R13, R13; \
-	CMP   R25, R13; \
-	BHI   dn; \
-	SUB   R2, R1, R13; \
-	ADD   $1, R1, R3; \
-lp: \
+// The parts of LSKIP that the variants leave out: SKSLIDE1 (the window slide
+// at cur_pos 0x8000, else to ns) in the biased loops, SKSTORE31 and SKHASH31
+// (hash3_tab[hash3] = cur_pos; the next hash3 from R14) without hash3.
+#define SKSLIDE1(sl, ns) \
 	CMPW  $0x8000, R13; \
 	BNE   ns; \
 	MOVD  $0x8000, R14; \
@@ -399,9 +279,31 @@ sl: \
 	SUBS  $1, R19, R19; \
 	BNE   sl; \
 	ADD   $0x8000, R2, R2; \
-	MOVD  ZR, R13; \
+	MOVD  ZR, R13
+
+#define SKSTORE31 \
+	MOVH  R13, (R0)(R6<<1)
+
+#define SKHASH31 \
+	ANDW  $0xFFFFFF, R14, R14; \
+	MULW  R17, R14, R6; \
+	LSRW  $17, R6, R6
+
+// LSKIP(lp, sl, ns, dn): hc_matchfinder_skip_bytes(in_next, R4 count >= 1)
+// (nothing if count + 5 > in_end - in_next), then in_next += count.
+// Clobbers R3, R4, R12-R14, R19, V0-V5.
+#define LSKIP(lp, sl, ns, dn) \
+	MOVD  R4, L_CNT(RSP); \
+	ADD   R4, R1, R13; \
+	ADD   $5, R13, R13; \
+	CMP   R25, R13; \
+	BHI   dn; \
+	SUB   R2, R1, R13; \
+	ADD   $1, R1, R3; \
+lp: \
+	SKSLIDE(sl, ns); \
 ns: \
-	MOVH  R13, (R0)(R6<<1); \
+	SKSTORE3; \
 	MOVHU (R21)(R7<<1), R12; \
 	ANDW  $0x7FFF, R13, R14; \
 	MOVH  R12, (R20)(R14<<1); \
@@ -409,10 +311,8 @@ ns: \
 	MOVWU (R3), R14; \
 	ADD   $1, R3, R3; \
 	MOVD  R14, R7; \
-	ANDW  $0xFFFFFF, R14, R14; \
-	MULW  R17, R14, R6; \
 	MULW  R17, R7, R7; \
-	LSRW  $17, R6, R6; \
+	SKHASH3; \
 	LSRW  $16, R7, R7; \
 	ADDW  $1, R13, R13; \
 	SUBSW $1, R4, R4; \
@@ -420,6 +320,40 @@ ns: \
 dn: \
 	MOVD  L_CNT(RSP), R13; \
 	ADD   R13, R1, R1
+
+// func greedyLoopAsm(pg *greedyState, freqs *deflateFreqs, stats *blockSplitStats, in []byte,
+//	st *greedyLoopState)
+//
+// The per-position loop of deflate_compress_greedy, greedyLoopAsm of
+// hc_matchfinder_amd64.s with the searches through hcSearch:
+// adjust_max_and_nice_len, the search (best_len min_len - 1,
+// max_search_depth), the literal choice (no match of min_len, or a length 3
+// match farther than 4096) or the match and the skip of its other length - 1
+// positions. It returns after the first position at which in_next >=
+// in_max_block_end, seq reaches SEQ_STORE_LENGTH or ready_to_check_block
+// holds (the Go loop then evaluates should_end_block). Semantics are those
+// of the Go loop of deflateCompressGreedy. Registers across positions: as
+// lazyLoopAsm's.
+//
+// BOUNDS: preconditions (kept by deflateCompressGreedy): 0 <= st.inNext -
+// st.inCurBase <= 32768; st.inBlockBegin <= st.inNext < st.inMaxBlockEnd <=
+// len(in); 0 <= st.seq < 50000; 1 <= st.minLen; st.niceLen <= 258; the
+// matchfinder invariant of hcLongestMatchAsm's BOUNDS; st.nextHash3 /
+// st.nextHash4 are masked on entry. Each search runs after LADJUST from
+// max_len 258, so max_len <= len(in) - in_next and nice_len <= max_len (the
+// search's preconditions; hcLongestMatchAsm's BOUNDS give its accesses).
+// Other accesses: a literal reads in[in_next]; a skip, the sequences, freqs
+// and stats as lazyLoopAsm's (one position adds at most one match); st; the
+// 80-byte frame.
+// C: deflate_compress_greedy (the inner loop of a block)
+TEXT ·greedyLoopAsm(SB), NOSPLIT, $96-56
+#define HCCALL BL hcSearch<>(SB)
+#define OBSLIT OBSLIT1
+#define OBSMATCH OBSMATCH1
+#define SKSLIDE(sl, ns) SKSLIDE1(sl, ns)
+#define SKSTORE3 SKSTORE31
+#define SKHASH3 SKHASH31
+#include "hc_greedy_loop_arm64.h"
 
 // func lazyLoopAsm(pg *greedyState, freqs *deflateFreqs, stats *blockSplitStats, in []byte,
 //	st *lazyLoopState)
@@ -463,170 +397,55 @@ dn: \
 // stops once seq reaches 50000; one position adds at most one match);
 // freqs.litlen[0..255], litlen[257+length_slot <= 285], offset[offset_slot
 // <= 29]; stats.new_observations[0..9] and num_new_observations; the slot
-// tables; st; the 80-byte frame.
+// tables; st; the 96-byte frame.
 // C: deflate_compress_lazy_generic (the inner loop of a block)
-TEXT ·lazyLoopAsm(SB), NOSPLIT, $80-56
-	MOVD  pg+0(FP), R0
-	MOVD  freqs+8(FP), R22
-	MOVD  stats+16(FP), R23
-	MOVD  in_base+24(FP), R3
-	MOVD  in_len+32(FP), R13
-	ADD   R3, R13, R25           // in_end
-	MOVD  st+48(FP), R12
-	MOVD  0(R12), R1
-	ADD   R3, R1, R1
-	MOVD  8(R12), R2
-	ADD   R3, R2, R2
-	MOVD  16(R12), R13
-	ADD   R3, R13, R13
-	MOVD  R13, L_BLOCKBEGIN(RSP)
-	MOVD  24(R12), R26
-	ADD   R3, R26, R26           // in_max_block_end
-	MOVD  32(R12), R13
-	ADD   R3, R13, R13
-	MOVD  R13, L_RECALC(RSP)
-	MOVD  40(R12), R13
-	ADD   $GSEQ_OFF, R0, R24
-	ADD   R13<<3, R24, R24       // seq
-	MOVD  $GSEQ_END, R13
-	ADD   R0, R13, R13
-	MOVD  R13, L_SEQEND(RSP)
-	MOVWU 48(R12), R6
-	ANDW  $0x7FFF, R6, R6        // next_hashes[0] (masked: hcSearch's entry condition)
-	MOVWU 52(R12), R7
-	ANDW  $0xFFFF, R7, R7        // next_hashes[1]
-	MOVWU 56(R12), R13
-	MOVD  R13, L_MINLEN(RSP)
-	MOVWU 60(R12), R15           // max_len
-	MOVWU 64(R12), R16           // nice_len
-	MOVWU 68(R12), R13
-	MOVD  R13, L_DEPTH(RSP)
-	MOVWU 72(R12), R13
-	MOVD  R13, L_LAZY2(RSP)
-	MOVW  $0x1E35A7BD, R17
-	ADD   $NEXT_OFF, R0, R20
-	ADD   $HASH4_OFF, R0, R21
+TEXT ·lazyLoopAsm(SB), NOSPLIT, $96-56
+#include "hc_lazy_loop_arm64.h"
 
-lstep:
-	MOVD L_RECALC(RSP), R13
-	CMP  R13, R1
-	BHS  ldone                   // time to recalculate min_len (in Go)
-	LADJUST(ladj1)
-	MOVD L_MINLEN(RSP), R5
-	SUBW $1, R5, R5              // best_len = min_len - 1
-	MOVD L_DEPTH(RSP), R4
-	BL   hcSearch<>(SB)
-	MOVD L_MINLEN(RSP), R13
-	CMPW R13, R5
-	BLO  llit                    // cur_len < min_len
-	SUB  R8, R1, R12             // cur_offset
-	CMPW $3, R5
-	BNE  lhave
-	CMP  $8192, R12
-	BHI  llit                    // cur_len == DEFLATE_MIN_MATCH_LEN && cur_offset > 8192
+// greedyLoopNoH3Asm is greedyLoopAsm without hash3 (hc_nohash3.go): for a
+// block with a minimum match length of 4 or more, where hash3_tab is not
+// read, written or prefetched and st.nextHash3 is left as it is.
+#undef HCCALL
+#undef SKSTORE3
+#undef SKHASH3
+#define HCCALL BL hcSearchNoH3<>(SB)
+#define SKSTORE3
+#define SKHASH3
+TEXT ·greedyLoopNoH3Asm(SB), NOSPLIT, $96-56
+#include "hc_greedy_loop_arm64.h"
 
-lhave:
-	MOVD R5, L_CURLEN(RSP)
-	MOVD R12, L_CUROFF(RSP)
-	ADD  $1, R1, R1
+// greedyLoopBiasAsm and lazyLoopBiasAsm are greedyLoopAsm and lazyLoopAsm
+// for a biased run (matchfinder_bias.go): the cutoff is the same at every
+// position, the bias - 1 (-st.inCurBase - 1, kept in the frame), so the hash
+// table entries below the bias, left by earlier runs, are out of range like
+// MATCHFINDER_INITVAL. cur_pos stays below MATCHFINDER_WINDOW_SIZE: the
+// window never slides. The input is too short for a block split (hcBiasMax),
+// so no block split statistics are gathered. greedyLoopBiasNoH3Asm is the
+// first without hash3.
+// BOUNDS: those of greedyLoopAsm and lazyLoopAsm with st.inCurBase = -bias,
+// 0 <= bias and bias + len(in) <= 32768: cur_pos = bias + in_next < 32768 at
+// every insertion; in_cur_base (R2) is below the input and is only added to
+// nodes above the cutoff, bias + p for a position p of this run.
+#define HCBIAS
+#undef HCCALL
+#undef OBSLIT
+#undef OBSMATCH
+#undef SKSLIDE
+#define HCCALL MOVD L_CUT(RSP), R3; BL hcSearchBiasNoH3<>(SB)
+#define OBSLIT
+#define OBSMATCH
+#define SKSLIDE(sl, ns)
+TEXT ·greedyLoopBiasNoH3Asm(SB), NOSPLIT, $96-56
+#include "hc_greedy_loop_arm64.h"
 
-lhloop:
-	// have_cur_match: the current match (curlen, curoff) is at in_next - 1.
-	MOVD L_CURLEN(RSP), R5
-	CMPW R16, R5
-	BHS  lnice                   // very long: choose it immediately
-	LADJUST(ladj2)
-	MOVD L_CURLEN(RSP), R5
-	SUBW $1, R5, R5
-	MOVD L_DEPTH(RSP), R4
-	LSRW $1, R4, R4              // max_search_depth >> 1
-	BL   hcSearch<>(SB)
-	SUB  R8, R1, R12             // next_offset
-	ADD  $1, R1, R1
-	LBETTER(2, lnot1)
-	MOVD R5, L_CURLEN(RSP)            // the next match becomes the current one
-	MOVD R12, L_CUROFF(RSP)
-	LLIT(-2)                     // a better match at the next position
-	JMP  lhloop
+#undef HCCALL
+#undef SKSTORE3
+#undef SKHASH3
+#define HCCALL MOVD L_CUT(RSP), R3; BL hcSearchBias<>(SB)
+#define SKSTORE3 SKSTORE31
+#define SKHASH3 SKHASH31
+TEXT ·greedyLoopBiasAsm(SB), NOSPLIT, $96-56
+#include "hc_greedy_loop_arm64.h"
 
-lnot1:
-	MOVD L_LAZY2(RSP), R13
-	CBZ  R13, lnolazy2
-	LADJUST(ladj3)
-	MOVD L_CURLEN(RSP), R5
-	SUBW $1, R5, R5
-	MOVD L_DEPTH(RSP), R4
-	LSRW $2, R4, R4              // max_search_depth >> 2
-	BL   hcSearch<>(SB)
-	SUB  R8, R1, R12
-	ADD  $1, R1, R1
-	LBETTER(6, lnot2)
-	MOVD R5, L_CURLEN(RSP)
-	MOVD R12, L_CUROFF(RSP)
-	LLIT(-3)                     // a much better match two positions ahead
-	LLIT(-2)
-	JMP  lhloop
-
-lnot2:
-	MOVD L_CURLEN(RSP), R5
-	MOVD L_CUROFF(RSP), R12
-	LMATCH
-	CMPW $3, R5
-	BLS  lend
-	SUBW $3, R5, R4
-	LSKIP(lsk1, lsl1, lns1, ldn1)
-	JMP  lend
-
-lnolazy2:
-	MOVD L_CURLEN(RSP), R5
-	MOVD L_CUROFF(RSP), R12
-	LMATCH
-	SUBW $2, R5, R4
-	LSKIP(lsk2, lsl2, lns2, ldn2)
-	JMP  lend
-
-lnice:
-	MOVD L_CUROFF(RSP), R12
-	LMATCH
-	SUBW $1, R5, R4
-	LSKIP(lsk3, lsl3, lns3, ldn3)
-	JMP  lend
-
-llit:
-	LLIT(0)
-	ADD  $1, R1, R1
-
-lend:
-	CMP   R26, R1
-	BHS   ldone
-	MOVD  L_SEQEND(RSP), R13
-	CMP   R13, R24
-	BHS   ldone
-	// ready_to_check_block(&c->split_stats, in_block_begin, in_next, in_end)
-	MOVWU OBS_NUM(R23), R13
-	CMPW  $512, R13
-	BLO   lstep
-	MOVD  L_BLOCKBEGIN(RSP), R13
-	SUB   R13, R1, R13
-	CMP   $5000, R13
-	BLT   lstep
-	SUB   R1, R25, R13
-	CMP   $5000, R13
-	BLT   lstep
-
-ldone:
-	MOVD in_base+24(FP), R3
-	MOVD st+48(FP), R12
-	SUB  R3, R1, R1
-	MOVD R1, 0(R12)
-	SUB  R3, R2, R2
-	MOVD R2, 8(R12)
-	ADD  $GSEQ_OFF, R0, R13
-	SUB  R13, R24, R24
-	LSR  $3, R24, R24
-	MOVD R24, 40(R12)
-	MOVW R6, 48(R12)
-	MOVW R7, 52(R12)
-	MOVW R15, 60(R12)
-	MOVW R16, 64(R12)
-	RET
+TEXT ·lazyLoopBiasAsm(SB), NOSPLIT, $96-56
+#include "hc_lazy_loop_arm64.h"

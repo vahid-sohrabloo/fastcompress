@@ -88,8 +88,10 @@ func deflateCompressLazyGeneric(c *Compressor, in []byte, os *outputBitstream, l
 	}
 
 	// not in C (matchfinder_bias.go): a small input is run biased, mostly
-	// without an init; no sparse reset follows it (runClean false).
-	biased := useLazyLoopAsm && c.hcBiased(inEnd)
+	// without an init; no sparse reset follows it (runClean false). (Only
+	// with an assembly loop for the matchfinder, as below: arm64 has none
+	// for the rows.)
+	biased := useLazyLoopAsm && (!rows || hcRowsDefault) && c.hcBiased(inEnd)
 	if biased && rows {
 		bias, init := hcBiasStart(&pg.rowLeft, inEnd)
 		if init {
