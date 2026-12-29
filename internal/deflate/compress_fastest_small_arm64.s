@@ -56,6 +56,9 @@
 // * seqs[seq..seq+1] (written; seq+1 <= fastSeqStoreLength).
 // * The read-only tables deflateLengthSlot[4..258], deflateOffsetSlot[0..255].
 // * st (read, written).
+#define EMIT_COUNT
+#define EMIT_OSLOT R19
+#define EMIT_LSLOT R20
 #define FSSKIPLOG 5
 #define FSHASH(x, r) \
 	MULW R10, x, r; \
