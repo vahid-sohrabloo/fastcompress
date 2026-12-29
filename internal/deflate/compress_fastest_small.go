@@ -26,9 +26,10 @@
 //     rejected by the window check. The output depends only on the input,
 //     not on the earlier calls.
 //
-// On amd64 the search loop of a segment runs in assembly (fsLoopAsm,
-// compress_fastest_small_amd64.s), with the same output: 1.04-1.2x as fast
-// on JSON and the Silesia corpus.
+// On amd64 and arm64 the search loop of a segment runs in assembly
+// (fsLoopAsm, compress_fastest_small_{amd64,arm64}.s), with the same output:
+// 1.04-1.2x as fast on JSON and the Silesia corpus on amd64, 1.1-1.2x on the
+// Silesia corpus on arm64.
 //
 // A block with hardly any matches and bytes that look random is stored
 // without counting its symbols and building codes (fsIncompressible).

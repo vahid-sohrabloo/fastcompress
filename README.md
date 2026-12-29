@@ -558,12 +558,12 @@ which costs 8 match lengths at a time), and with `SetSmallInputTuning` the
 searches of levels 1 to 6, and Adler-32 (AVX2). The rest of levels 10..12
 is Go only; CRC-32 is `hash/crc32`. Each routine has a fuzz
 target comparing it with the Go code. On arm64 assembly runs the decoder's
-fast loop, the level 1 loop, the lazy / lazy2 loop of levels 5..9 and the
-hash-chain search (`hcLongestMatchAsm`, which the Go greedy loop of levels
-2..4 calls), the match finder's table init / rebase (NEON), and the
-binary-tree match finding loop and the min-cost-path pass of levels 10..12;
-the block flush and the greedy loop itself are Go there. Every other
-architecture runs pure Go.
+fast loop, the level 1 loop, the greedy / lazy / lazy2 loops of levels 2..9
+with the hash-chain match finder, the match finder's table init / rebase
+(NEON), the binary-tree match finding loop and the min-cost-path pass of
+levels 10..12, and with `SetSmallInputTuning` the searches of levels 1 and
+2; the block flush and the searches of tuned levels 3 to 6 are Go there.
+Every other architecture runs pure Go.
 
 ### Speed
 
