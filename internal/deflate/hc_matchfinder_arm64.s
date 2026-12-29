@@ -20,10 +20,10 @@
 #define HASH4_OFF 65536
 #define NEXT_OFF 196608
 
-// NEXTNODE(out): R10 = nextTab[node & 0x7FFF], ending at out when it is at
+// HCNEXT(loop, out, nx): R10 = nextTab[node & 0x7FFF], ending at out when it is at
 // or below the cutoff (a signed 16-bit mf_pos_t compare) or the depth is
-// used up; falls through otherwise. Clobbers R14.
-#define NEXTNODE(loop, out) \
+// used up; goes on at loop otherwise. Clobbers R14.
+#define HCNEXT(loop, out, nx) \
 	ANDW  $0x7FFF, R10, R14; \
 	MOVHU (R20)(R14<<1), R10; \
 	SXTH  R10, R14; \
@@ -32,6 +32,11 @@
 	SUBSW $1, R4, R4; \
 	BNE   loop; \
 	JMP   out
+
+// HCTMP: a scratch register of lz_extend; HCSLIDEN: the matchfinder's size
+// in 64-byte steps of the slide.
+#define HCTMP R19
+#define HCSLIDEN 4096
 
 // hcSearch: the search (hc_matchfinder_longest_match) with a register
 // interface, for hcLongestMatchAsm, greedyLoopAsm and lazyLoopAsm. In: R0 mf, R1 strptr,
@@ -264,7 +269,7 @@ lbl:
 	MOVD  $0x8000, R14; \
 	VDUP  R14, V5.H8; \
 	MOVD  R0, R14; \
-	MOVD  $4096, R19; \
+	MOVD  $HCSLIDEN, R19; \
 sl: \
 	VLD1  (R14), [V0.H8, V1.H8, V2.H8, V3.H8]; \
 	VUMIN V5.H8, V0.H8, V0.H8; \
@@ -289,6 +294,11 @@ sl: \
 	MULW  R17, R14, R6; \
 	LSRW  $17, R6, R6
 
+// SKLINK: next_tab[cur_pos & 0x7FFF] = R12, the head.
+#define SKLINK \
+	ANDW  $0x7FFF, R13, R14; \
+	MOVH  R12, (R20)(R14<<1)
+
 // LSKIP(lp, sl, ns, dn): hc_matchfinder_skip_bytes(in_next, R4 count >= 1)
 // (nothing if count + 5 > in_end - in_next), then in_next += count.
 // Clobbers R3, R4, R12-R14, R19, V0-V5.
@@ -305,8 +315,7 @@ lp: \
 ns: \
 	SKSTORE3; \
 	MOVHU (R21)(R7<<1), R12; \
-	ANDW  $0x7FFF, R13, R14; \
-	MOVH  R12, (R20)(R14<<1); \
+	SKLINK; \
 	MOVH  R13, (R21)(R7<<1); \
 	MOVWU (R3), R14; \
 	ADD   $1, R3, R3; \
@@ -448,4 +457,107 @@ TEXT ·greedyLoopBiasAsm(SB), NOSPLIT, $96-56
 #include "hc_greedy_loop_arm64.h"
 
 TEXT ·lazyLoopBiasAsm(SB), NOSPLIT, $96-56
+#include "hc_lazy_loop_arm64.h"
+
+// The searches and the lazy loops on hcRowMatchfinder (hc_rows.go), the
+// chains as rows of links: the hash tables are at the offsets of
+// hcMatchfinder, rowTab (8 bytes per position) is at NEXT_OFF, and the
+// struct size is HCSLIDEN * 64 bytes. An insertion stores the head and the
+// first three links of the head's row, and a walk reads its next node through
+// R19, which moves on to the row of the node it has just read after the last
+// link of a row (rows are 8-byte aligned), so only one load in four depends
+// on the load before it.
+// BOUNDS: those of hcSearch and lazyLoopAsm with rowTab for nextTab: rows at
+// masked positions (read, written); the slide covers the 458752-byte struct.
+#define HCROWS
+#undef HCNEXT
+#define HCNEXT(loop, out, nx) \
+	MOVHU.P 2(R19), R10; \
+	SXTH  R10, R14; \
+	TST   $7, R19; \
+	BNE   nx; \
+	ANDW  $0x7FFF, R10, R11; \
+	ADD   R11<<3, R20, R19; \
+nx: \
+	CMP   R3, R14; \
+	BLE   out; \
+	SUBSW $1, R4, R4; \
+	BNE   loop; \
+	JMP   out
+#undef HCTMP
+#define HCTMP R10
+#undef HCSLIDEN
+#define HCSLIDEN 7168
+#undef SKLINK
+#define SKLINK \
+	ANDW  $0x7FFF, R12, R14; \
+	MOVD  (R20)(R14<<3), R14; \
+	ORR   R14<<16, R12, R12; \
+	ANDW  $0x7FFF, R13, R14; \
+	MOVD  R12, (R20)(R14<<3)
+#define HC3ON
+TEXT hcSearchRowBias<>(SB), NOSPLIT|NOFRAME, $0
+#include "hc_search_arm64.h"
+
+// lazyRowLoopBiasAsm is lazyRowLoopAsm for a biased run, as lazyLoopBiasAsm.
+#undef HCCALL
+#define HCCALL MOVD L_CUT(RSP), R3; BL hcSearchRowBias<>(SB)
+TEXT ·lazyRowLoopBiasAsm(SB), NOSPLIT, $96-64
+#include "hc_lazy_loop_arm64.h"
+
+#undef HCBIAS
+TEXT hcSearchRow<>(SB), NOSPLIT|NOFRAME, $0
+#include "hc_search_arm64.h"
+
+// func hcRowLongestMatchAsmForTest(mf *hcRowMatchfinder, in []byte, inBase *int, inNext int,
+//	bestLen, maxLen, niceLen, maxSearchDepth uint32, nextHashes *[2]uint32) (length, offset uint32)
+//
+// hcLongestMatchAsm on hcRowMatchfinder, for the equivalence tests.
+TEXT ·hcRowLongestMatchAsmForTest(SB), NOSPLIT, $16-80
+	MOVD  mf+0(FP), R0
+	MOVD  in_base+8(FP), R19
+	MOVD  inBase+32(FP), R14
+	MOVD  inNext+40(FP), R1
+	ADD   R19, R1, R1
+	MOVD  (R14), R2
+	ADD   R19, R2, R2
+	MOVWU bestLen+48(FP), R5
+	MOVWU maxLen+52(FP), R15
+	MOVWU niceLen+56(FP), R16
+	MOVWU maxSearchDepth+60(FP), R4
+	MOVD  nextHashes+64(FP), R14
+	MOVWU 0(R14), R6
+	ANDW  $0x7FFF, R6, R6
+	MOVWU 4(R14), R7
+	ANDW  $0xFFFF, R7, R7
+	MOVW  $0x1E35A7BD, R17
+	ADD   $NEXT_OFF, R0, R20
+	ADD   $HASH4_OFF, R0, R21
+	BL    hcSearchRow<>(SB)
+
+	MOVD nextHashes+64(FP), R14
+	MOVW R6, 0(R14)
+	MOVW R7, 4(R14)
+	MOVD in_base+8(FP), R19
+	SUB  R19, R2, R2
+	MOVD inBase+32(FP), R14
+	MOVD R2, (R14)               // *inBase (changed only by a slide)
+	SUB  R8, R1, R1              // offset = strptr - best_matchptr
+	MOVW R5, length+72(FP)
+	MOVW R1, offset+76(FP)
+	RET
+
+// func lazyRowLoopAsm(pg *greedyState, mf *hcRowMatchfinder, freqs *deflateFreqs,
+//	stats *blockSplitStats, in []byte, st *lazyLoopState)
+//
+// lazyLoopAsm on hcRowMatchfinder (R0 is mf; pg gives only the sequences).
+#undef HCCALL
+#undef OBSLIT
+#undef OBSMATCH
+#undef SKSLIDE
+#define HCCALL BL hcSearchRow<>(SB)
+#define OBSLIT OBSLIT1
+#define OBSMATCH OBSMATCH1
+#define SKSLIDE(sl, ns) SKSLIDE1(sl, ns)
+TEXT ·lazyRowLoopAsm(SB), NOSPLIT, $96-64
 #include "hc_lazy_loop_arm64.h"

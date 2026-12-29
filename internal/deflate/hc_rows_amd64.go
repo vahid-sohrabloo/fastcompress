@@ -7,6 +7,9 @@ import "unsafe"
 // hcRowsDefault: the amd64 assembly loop has the rows (lazyRowLoopAsm).
 const hcRowsDefault = true
 
+// hcRowsMinLevel: the lowest level that uses the rows.
+const hcRowsMinLevel = 5
+
 // The byte offsets of hcRowMatchfinder that hc_matchfinder_amd64.s uses
 // (HASH4_OFF, ROW_OFF) and the struct size its window slide rebases.
 const (
