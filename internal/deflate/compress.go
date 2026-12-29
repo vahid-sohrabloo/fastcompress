@@ -109,6 +109,11 @@ type compressorState struct {
 	histLen  int
 	nonFinal bool
 
+	// Not in C (fastBegin): whether the last run was one of the searches of
+	// the small-input tuning and which hash it used, and, during a
+	// CompressNextChunk call, whether the run before it was one.
+	fastRan, fastWide, fastNext bool
+
 	// Not in C: CompressChunk's copy of history+src when the caller's are
 	// not adjacent (allocated on first use).
 	chunkBuf []byte

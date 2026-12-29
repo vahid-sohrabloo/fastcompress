@@ -313,6 +313,21 @@ to 0.10x):
 | 5 | 1.37x / 1.33x / 1.33x / 1.28x | 0.4-1.6% smaller | 1.37-1.52x | 4.7-5.5% larger |
 | 6 | 1.32x / 1.33x / 1.32x / 1.35x | 1.0% smaller to 0.2% larger | 1.31-1.46x | 3.2-4.8% larger |
 
+Streams, with the tuning on: dickens, xml, ooffice, osdb and x-ray, each
+written whole through one reused `gzip.Writer` in pieces of 32 KiB, without
+`Flush` and with one after every 256, 64 or 4 KiB, against
+klauspost/compress/gzip v1.20.5 at the same level (`BenchmarkStream` in
+`bench/smallinput`, median of five interleaved runs on 2026-12-29):
+
+| level | speed against klauspost: no flush / 256 KiB / 64 KiB / 4 KiB | output against klauspost |
+|---|---|---|
+| 1 | 1.20x / 1.27x / 1.23x / 1.15x | -3.9% / -2.8% / -3.4% / -1.7% |
+| 2 | 1.24x / 1.27x / 1.27x / 1.35x | -2.8% / -1.7% / -1.5% / +0.4% |
+| 3 | 1.50x / 1.50x / 1.47x / 1.41x | +2.3% / +2.3% / +2.1% / +2.0% |
+| 4 | 1.34x / 1.36x / 1.33x / 1.34x | -0.8% / -0.8% / -0.8% / -0.8% |
+| 5 | 1.49x / 1.50x / 1.48x / 1.33x | +0.8% / +0.8% / +0.8% / +0.4% |
+| 6 | 1.27x / 1.27x / 1.26x / 1.27x | -0.4% / -0.4% / -0.4% / -0.5% |
+
 Without the tuning (the default; the output is libdeflate's), the same runs
 against klauspost at the same level number:
 

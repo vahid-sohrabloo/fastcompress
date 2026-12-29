@@ -1,5 +1,5 @@
 // Not a port: the level 4 compressor of the small-input tuning
-// (SetSmallInputTuning, small_input.go) for inputs without history of at
+// (SetSmallInputTuning, small_input.go) for inputs of at
 // most fsMaxInput bytes, in the style of klauspost/compress's level 4. It
 // is the level 3 search of compress_fast3.go (see there; the table is the
 // same one) with:
@@ -37,8 +37,7 @@ func f4Hash(u uint64) uint32 {
 // useFast4 reports whether deflateCompressFast4 compresses an n-byte input
 // (level 4 only), on the terms of useFastestSmall.
 func (c *Compressor) useFast4(n int) bool {
-	return c.compressionLevel == 4 && c.smallInput && n <= fsMaxInput && n >= fsMinInput && c.histLen == 0 &&
-		(!c.skipIncompressible || c.skip.fast) && (n <= smallInputMax || !c.nonFinal)
+	return c.compressionLevel == 4 && c.fastTerms(n)
 }
 
 // f4Probe makes p the newest entry of its bucket and returns the longer
@@ -66,19 +65,22 @@ func f4Probe(tbl *[1 << f3Order][2]uint32, in []byte, base uint32, p int) (t int
 func deflateCompressFast4(c *Compressor, in []byte, os *outputBitstream) {
 	pg := c.pg
 	tbl := pg.f3Tab
-	if uint64(pg.f2Base)+uint64(len(in)) > fsBaseMax {
-		clear(tbl[:])
-		pg.f2Base = fsBaseMin
+	base, prime, wrap := c.fastBegin(&pg.f2Base, len(in), false)
+	if wrap != 0 {
+		fsRebase2(tbl[:], wrap)
 	}
-	base := pg.f2Base
-	pg.f2Base += uint32(len(in))
 
 	seqs := pg.sequences[:]
 	seq := 0
 	c.beginSequences(&seqs[0])
 	litlen := &c.freqs.litlen
 	matched := 0
-	blockBegin, nextEmit, s := 0, 0, 0
+	// not in C: CompressChunk's history in[:c.histLen] goes into the table
+	// (from prime on), and the search starts after it.
+	for p := prime; p < c.histLen; p++ {
+		f3Insert(tbl, f4Hash(loadLE64(in, p)), base+uint32(p))
+	}
+	blockBegin, nextEmit, s := c.histLen, c.histLen, c.histLen
 	for {
 		sLimit := fsLimit(s, len(in))
 		if useF4LoopAsm {

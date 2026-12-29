@@ -1,5 +1,5 @@
 // Not a port: the level 5 and 6 compressor of the small-input tuning
-// (SetSmallInputTuning, small_input.go) for inputs without history of at
+// (SetSmallInputTuning, small_input.go) for inputs of at
 // most fsMaxInput bytes, in the style of klauspost/compress's levels 5 and
 // 6. Two tables, each of order 16:
 //
@@ -62,8 +62,7 @@ func f5HashL(u uint64) uint32 {
 // useFast5 reports whether deflateCompressFast5 compresses an n-byte input
 // (levels 5 and 6 only), on the terms of useFastestSmall.
 func (c *Compressor) useFast5(n int) bool {
-	return (c.compressionLevel == 5 || c.compressionLevel == 6) && c.smallInput && n <= fsMaxInput && n >= fsMinInput && c.histLen == 0 &&
-		(!c.skipIncompressible || c.skip.fast) && (n <= smallInputMax || !c.nonFinal)
+	return (c.compressionLevel == 5 || c.compressionLevel == 6) && c.fastTerms(n)
 }
 
 // f5Len returns the length of the match at s and t (t before s) of at
@@ -88,13 +87,11 @@ func f5Extend(in []byte, s, t int) uint32 {
 func deflateCompressFast5(c *Compressor, in []byte, os *outputBitstream) {
 	pg := c.pg
 	short, long := pg.f5Short, pg.f5Long
-	if uint64(pg.f2Base)+uint64(len(in)) > fsBaseMax {
-		clear(short[:])
-		clear(long[:])
-		pg.f2Base = fsBaseMin
+	base, prime, wrap := c.fastBegin(&pg.f2Base, len(in), false)
+	if wrap != 0 {
+		fsRebase(short[:], wrap)
+		fsRebase2(long[:], wrap)
 	}
-	base := pg.f2Base
-	pg.f2Base += uint32(len(in))
 	deep := c.compressionLevel == 6
 	skipLog, insertStep, endMax := f5SkipLog, f5InsertStep, uint32(f5EndMax)
 	if deep {
@@ -106,7 +103,15 @@ func deflateCompressFast5(c *Compressor, in []byte, os *outputBitstream) {
 	c.beginSequences(&seqs[0])
 	litlen := &c.freqs.litlen
 	matched := 0
-	blockBegin, nextEmit, s := 0, 0, 0
+	// not in C: CompressChunk's history in[:c.histLen] goes into the table
+	// (from prime on), and the search starts after it.
+	for p := prime; p < c.histLen; p++ {
+		x := loadLE64(in, p)
+		h := f5HashL(x)
+		long[h] = [2]uint32{base + uint32(p), long[h][0]}
+		short[f5HashS(x)] = base + uint32(p)
+	}
+	blockBegin, nextEmit, s := c.histLen, c.histLen, c.histLen
 	for {
 		sLimit := fsLimit(s, len(in))
 		if useF5LoopAsm {

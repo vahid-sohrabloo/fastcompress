@@ -120,17 +120,18 @@ func TestFastestSmallRouting(t *testing.T) {
 			t.Fatalf("non-final CompressChunk: block %d of %d is final", i, len(bs))
 		}
 	}
-	// Above smallInputMax only a final chunk takes it.
+	// Above smallInputMax too, whether more chunks follow or not, and with
+	// a history.
 	big := jsonLike(6, smallInputMax+1)
 	bigDst := make([]byte, c.CompressChunkBound(len(big)))
-	if usedSmall(c, func() { c.CompressChunk(bigDst, nil, big, false) }) {
-		t.Fatal("non-final CompressChunk above smallInputMax: small-input search used")
+	if !usedSmall(c, func() { c.CompressChunk(bigDst, nil, big, false) }) {
+		t.Fatal("non-final CompressChunk above smallInputMax: small-input search not used")
 	}
 	if !usedSmall(c, func() { c.CompressChunk(bigDst, nil, big, true) }) {
 		t.Fatal("final CompressChunk above smallInputMax: small-input search not used")
 	}
-	if usedSmall(c, func() { c.CompressChunk(dst, in[:1000], in[1000:], true) }) {
-		t.Fatal("CompressChunk with history: small-input search used")
+	if !usedSmall(c, func() { c.CompressChunk(dst, in[:1000], in[1000:], true) }) {
+		t.Fatal("CompressChunk with history: small-input search not used")
 	}
 	c.SetSkipIncompressible(true)
 	if usedSmall(c, func() { compressAt(t, c, in) }) {

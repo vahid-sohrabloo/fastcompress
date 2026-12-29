@@ -1,5 +1,5 @@
 // Not a port: the level 2 compressor of the small-input tuning
-// (SetSmallInputTuning, small_input.go) for inputs without history of at
+// (SetSmallInputTuning, small_input.go) for inputs of at
 // most fsMaxInput bytes, in the style of klauspost/compress's level 2. It is
 // the level 1 search of compress_fastest_small.go (see there) with three
 // differences, which find more and longer matches:
@@ -37,8 +37,7 @@ func f2Hash(u uint64) uint32 {
 // useFast2 reports whether deflateCompressFast2 compresses an n-byte input
 // (level 2 only), on the terms of useFastestSmall.
 func (c *Compressor) useFast2(n int) bool {
-	return c.compressionLevel == 2 && c.smallInput && n <= fsMaxInput && n >= fsMinInput && c.histLen == 0 &&
-		(!c.skipIncompressible || c.skip.fast) && (n <= smallInputMax || !c.nonFinal)
+	return c.compressionLevel == 2 && c.fastTerms(n)
 }
 
 // deflateCompressFast2 compresses in (len(in) >= fsMinInput) as described
@@ -46,19 +45,22 @@ func (c *Compressor) useFast2(n int) bool {
 func deflateCompressFast2(c *Compressor, in []byte, os *outputBitstream) {
 	pg := c.pg
 	tbl := pg.f2Tab
-	if uint64(pg.f2Base)+uint64(len(in)) > fsBaseMax {
-		clear(tbl[:])
-		pg.f2Base = fsBaseMin
+	base, prime, wrap := c.fastBegin(&pg.f2Base, len(in), false)
+	if wrap != 0 {
+		fsRebase(tbl[:], wrap)
 	}
-	base := pg.f2Base
-	pg.f2Base += uint32(len(in))
 
 	seqs := pg.sequences[:]
 	seq := 0
 	c.beginSequences(&seqs[0])
 	litlen := &c.freqs.litlen
 	matched := 0 // bytes of the block covered by matches
-	blockBegin, nextEmit, s := 0, 0, 0
+	// not in C: CompressChunk's history in[:c.histLen] goes into the table
+	// (from prime on), and the search starts after it.
+	for p := prime; p < c.histLen; p++ {
+		tbl[f2Hash(loadLE64(in, p))] = base + uint32(p)
+	}
+	blockBegin, nextEmit, s := c.histLen, c.histLen, c.histLen
 	for {
 		sLimit := fsLimit(s, len(in))
 		if useF2LoopAsm {

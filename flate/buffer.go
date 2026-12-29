@@ -146,20 +146,21 @@ func (c *Compressor) SetSkipIncompressibleMode(m SkipMode) { c.c.SetSkipIncompre
 func (c *Compressor) SkipIncompressibleMode() SkipMode { return c.c.SkipIncompressibleMode() }
 
 // SetSmallInputTuning turns the small-input tuning on or off (off by
-// default), for many small payloads compressed one by one. With it on,
-// levels 1 to 6 compress inputs of any size (up to 1 GiB) faster.
+// default), for many small payloads compressed one by one, and for any other
+// use where speed matters more than libdeflate's exact output. With it on,
+// levels 1 to 6 compress inputs of any size (up to 1 GiB), and a Writer's
+// streams of any length, faster.
 //
-// Level 1 compresses such an input, when it has no history (Compress,
-// AppendCompress, or a Writer as its SetSmallInputTuning describes) and
-// the skip mode is SkipOff or SkipFast, with a different, simpler search: one
+// Level 1 compresses such an input, when the skip mode is SkipOff or
+// SkipFast, with a different, simpler search: one
 // hash-table probe per position, skipping ahead over data without
 // matches. On 1-64 KiB JSON it is about 1.2-1.9x as fast as level 1
 // without the tuning (1.4-2.3x as fast as level 3 with it) for 2-5.5%
 // more output. Above 64 KiB its hash covers 6 bytes instead of 4 (longer
 // matches): on 1-16 MiB of JSON it is about 7x as fast, for 9-14% more
 // output (on plain text 0.9x as fast, for 3% more). The first SetSmallInputTuning(true) at level 1 allocates
-// its 64 KiB table. Other level 1 inputs (with history or
-// SkipSafe) of at most 64 KiB use a hash table sized to the
+// its 64 KiB table. With SkipSafe, level 1 inputs
+// of at most 64 KiB use a hash table sized to the
 // input (up to 8 KiB) instead of libdeflate's 128 KiB one.
 //
 // At level 1 a block of random-looking bytes with hardly any matches (data
@@ -167,7 +168,7 @@ func (c *Compressor) SkipIncompressibleMode() SkipMode { return c.c.SkipIncompre
 // it, about 6-9x as fast for at most 0.2% more output in our tests (random
 // bytes, deflated data, PNG, JPEG).
 //
-// Level 2 compresses an input without history (as level 1 above) with a
+// Level 2 compresses an input (as level 1 above) with a
 // search of its own in the style of klauspost/compress's level 2: one probe
 // per position of a hash table of 6 bytes, skipping ahead over data without
 // matches, and some of the positions of each match indexed. On JSON and the
@@ -198,7 +199,8 @@ func (c *Compressor) SkipIncompressibleMode() SkipMode { return c.c.SkipIncompre
 // 1.25-1.35x (level 6: 1.2-1.35x) as fast as klauspost/compress's level 5
 // (6) at about its size or less. Their tables take 768 KiB.
 //
-// Levels 2..4, on inputs with history, use match-finder hash tables
+// Levels 2..4 with SkipSafe, on inputs of at most 64 KiB (history
+// included), use match-finder hash tables
 // sized to the input instead of
 // libdeflate's fixed 128-192 KiB ones, which every call must clear, and a
 // search tuned for small inputs (longer nice lengths, fewer positions of
@@ -208,8 +210,8 @@ func (c *Compressor) SkipIncompressibleMode() SkipMode { return c.c.SkipIncompre
 // at level 3, 0.6% smaller at level 2 and 0.1% larger at level 4.
 //
 // The output then differs from libdeflate's (it still decodes with any
-// DEFLATE decoder). Other levels, inputs with history of more than 64 KiB
-// at levels 2..4 and inputs with history at levels 5 and 6 are unaffected.
+// DEFLATE decoder). Other levels, and with SkipSafe larger inputs and levels 5
+// and 6, are unaffected.
 func (c *Compressor) SetSmallInputTuning(on bool) { c.c.SetSmallInputTuning(on) }
 
 // SmallInputTuning reports whether the small-input tuning is on

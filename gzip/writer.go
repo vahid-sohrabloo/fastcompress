@@ -132,12 +132,11 @@ func (z *Writer) SkipIncompressibleMode() flate.SkipMode { return z.fw.SkipIncom
 
 // SetSmallInputTuning turns the small-input tuning of the Writer's
 // compressor on or off (off by default; see Compressor.SetSmallInputTuning).
-// It applies to the chunks compressed after the call that hold at most
-// 64 KiB, history included (so to streams of at most 64 KiB, and to the
-// last chunk of some longer or flushed ones; at levels 5 and 6 only to
-// the first chunk, without a dictionary), and at level 1 also to a stream
-// of up to 1 MiB without a dictionary and without Flush. It is kept across
-// Reset.
+// It applies to all data compressed after the call, whatever the length of
+// the stream, with or without a dictionary and Flush, and is kept across
+// Reset. Streams that are flushed often gain most: the search tables are
+// kept from one chunk to the next, which without the tuning are filled with
+// the last 32 KiB again after every Flush.
 func (z *Writer) SetSmallInputTuning(on bool) { z.fw.SetSmallInputTuning(on) }
 
 // SmallInputTuning reports whether the small-input tuning is on
