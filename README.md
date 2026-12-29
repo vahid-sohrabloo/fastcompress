@@ -561,9 +561,8 @@ target comparing it with the Go code. On arm64 assembly runs the decoder's
 fast loop, the level 1 loop, the greedy / lazy / lazy2 loops of levels 2..9
 with the hash-chain match finder, the match finder's table init / rebase
 (NEON), the binary-tree match finding loop and the min-cost-path pass of
-levels 10..12, and with `SetSmallInputTuning` the searches of levels 1 and
-2; the block flush and the searches of tuned levels 3 to 6 are Go there.
-Every other architecture runs pure Go.
+levels 10..12, and with `SetSmallInputTuning` the searches of levels 1 to
+6; the block flush is Go there. Every other architecture runs pure Go.
 
 ### Speed
 
