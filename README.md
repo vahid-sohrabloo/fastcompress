@@ -79,8 +79,13 @@ out, _ := c.AppendCompress(dst[:0], payload)
 - **Memory:** 64 KiB more at level 1, up to 768 KiB at levels 5 and 6,
   allocated once per compressor.
 - **Scope:** off by default. A `Compressor` uses it for every input, a
-  streaming `Writer` for streams and chunks of up to 64 KiB. Levels 7 to 12
-  are not changed by it.
+  streaming `Writer` for streams of any length, flushed or not. Levels 7 to
+  12 are not changed by it, nor (but for small inputs) are levels 1 to 6
+  with `SkipSafe`.
+- **Streams:** through a gzip `Writer` (`bench/smallinput`,
+  `BenchmarkStream`: five Silesia files), levels 1 to 6 run at 1.15x to
+  1.50x klauspost's speed, without `Flush` and with one every 4, 64 or
+  256 KiB, for output from 3.9% smaller to 2.3% larger.
 
 Leave it off when you need libdeflate's exact output or the smallest size.
 The default levels do more work per level number than klauspost's and write

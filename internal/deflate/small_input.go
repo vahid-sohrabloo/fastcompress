@@ -1,27 +1,26 @@
 // Not a port: the opt-in small-input tuning (SetSmallInputTuning), for
-// workloads of many small payloads (a few KiB of JSON per call). With it on,
-// levels 1..6 compress most inputs without history, and levels 1..4 inputs
-// with history of at most smallInputMax (64 KiB) bytes, differently from
-// libdeflate:
+// workloads of many small payloads (a few KiB of JSON per call) and for
+// streams. With it on, levels 1..6 compress every input, and levels 1..4
+// with SkipSafe inputs of at most smallInputMax (64 KiB) bytes, history
+// included, differently from libdeflate:
 //
-//   - Level 1, on an input compressed without history (Compress, or the
-//     first CompressChunk of a stream without a dictionary) and without
-//     SetSkipIncompressible, also above 64 KiB (up to fsMaxInput) unless
-//     more chunks follow: a different, faster search
-//     (compress_fastest_small.go), about 1.2-1.9x as fast as level 1
+//   - Level 1, unless with SkipSafe, up to fsMaxInput: a different, faster
+//     search (compress_fastest_small.go), about 1.2-1.9x as fast as level 1
 //     without the tuning on 1-64 KiB JSON for 2-5.5% more output. Its
 //     table (64 KiB) is allocated when the tuning is first turned on.
-//     Otherwise (with history or SetSkipIncompressible) level 1 uses
-//     libdeflate's search with the smaller hash table below.
+//     A chunk's history is inserted into the table before the search, or
+//     kept there from the chunk before (CompressNextChunk, fastBegin).
+//     With SkipSafe level 1 uses libdeflate's search with the smaller hash
+//     table below.
 //   - Levels 2 and 3, on the same terms: searches of their own
 //     (compress_fast2.go, compress_fast3.go), with a 256 KiB (level 2) or
 //     512 KiB (level 3) table allocated when the tuning is first turned
-//     on. With history (or SkipSafe) they use the greedy search tuned as
+//     on. With SkipSafe they use the greedy search tuned as
 //     below.
 //   - Level 4 likewise (compress_fast4.go, with the 512 KiB table of
 //     level 3).
 //   - Levels 5 and 6 likewise (compress_fast5.go, with a 256 KiB and a
-//     512 KiB table). With history (or SkipSafe) they use libdeflate's lazy
+//     512 KiB table). With SkipSafe they use libdeflate's lazy
 //     search unchanged.
 //   - Smaller hash tables. libdeflate sizes its matchfinder hash tables for
 //     any input (level 1: 1 << 15 buckets, 128 KiB; levels 2..4: 1 << 15 +
@@ -49,11 +48,10 @@
 // libdeflate's size at the same level (smaller at level 3 on the JSON
 // corpus of the benchmarks up to 16 KiB, the same at 16-64 KiB); for the
 // searches of their own see their files, for level 1 above.
-// Larger inputs with history at levels 2..4, inputs with history at levels
-// 5 and 6, levels 0 and 7..12 and HuffmanOnly are unaffected. A larger input at level 1 takes the same search (with a hash
-// of 6 bytes), with 9-14% more output on JSON than without the tuning; with history, with
-// SetSkipIncompressible or as the first of several chunks it is compressed
-// as without the tuning.
+// With SkipSafe, larger inputs at levels 1..4 and all inputs at levels 5
+// and 6 are unaffected, as are levels 0 and 7..12 and HuffmanOnly. An input
+// above 64 KiB at level 1 is searched with a hash of 6 bytes, with 9-14%
+// more output on JSON than without the tuning.
 //
 // Above 32 KiB (history included) the window slides during the run, as
 // in libdeflate: the tables keep their size and layout, so a slide rebases

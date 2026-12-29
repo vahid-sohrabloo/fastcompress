@@ -194,8 +194,9 @@ func TestSparseClearChunkReuseMatchesFresh(t *testing.T) {
 
 // A Compressor reused with SetSmallInputTuning toggled between inputs (on
 // levels 1..4 a small input then hashes with lower orders and empties only
-// the buckets it uses, at level 1 only with a history: without one level 1
-// has its own search; on levels 5..12 the option has no effect) gives each
+// the buckets it uses, but only with SkipSafe, which every third input of
+// CompressChunk gets here: otherwise levels 1..6 have their own searches; on
+// levels 7..12 the option has no effect) gives each
 // input the output of a fresh Compressor with the same setting, through
 // Compress and CompressChunk (with and without history), and its tables
 // are all MATCHFINDER_INITVAL across their full size whenever it marks them
@@ -245,6 +246,9 @@ func TestSparseClearSmallInputMix(t *testing.T) {
 							reused.SetSmallInputTuning(st.on)
 							fresh := mustCompressor(t, level)
 							fresh.SetSmallInputTuning(st.on)
+							safe := chunk && i%3 == 0
+							reused.SetSkipIncompressible(safe)
+							fresh.SetSkipIncompressible(safe)
 							var n, m int
 							if chunk {
 								history, src := st.in[:st.hist], st.in[st.hist:]
@@ -286,11 +290,10 @@ func TestSparseClearSmallInputMix(t *testing.T) {
 						if cleanRuns == 0 && !(hcBiasAsm && asm && reused.pg != nil && !chunk) {
 							t.Fatal("no run used the sparse reset")
 						}
-						// (Levels 1 to 4 compress the inputs of Compress with
-						// the tuning on by their own searches,
-						// compress_fastest_small.go and compress_fast2.go to
-						// compress_fast4.go: only CompressChunk with history
-						// uses the lower orders.)
+						// (Levels 1 to 4 compress with the tuning on by their
+						// own searches, compress_fastest_small.go and
+						// compress_fast2.go to compress_fast4.go: only with
+						// SkipSafe they use the lower orders.)
 						if level <= 4 && chunk && smallCleanRuns == 0 {
 							t.Fatal("no run with the lower orders used the sparse reset")
 						}

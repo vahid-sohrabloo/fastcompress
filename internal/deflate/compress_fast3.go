@@ -1,5 +1,5 @@
 // Not a port: the level 3 compressor of the small-input tuning
-// (SetSmallInputTuning, small_input.go) for inputs without history of at
+// (SetSmallInputTuning, small_input.go) for inputs of at
 // most fsMaxInput bytes, in the style of klauspost/compress's level 3. It
 // is the level 2 search of compress_fast2.go (see there) with:
 //
@@ -37,8 +37,7 @@ func f3Hash(u uint64) uint32 {
 // useFast3 reports whether deflateCompressFast3 compresses an n-byte input
 // (level 3 only), on the terms of useFastestSmall.
 func (c *Compressor) useFast3(n int) bool {
-	return c.compressionLevel == 3 && c.smallInput && n <= fsMaxInput && n >= fsMinInput && c.histLen == 0 &&
-		(!c.skipIncompressible || c.skip.fast) && (n <= smallInputMax || !c.nonFinal)
+	return c.compressionLevel == 3 && c.fastTerms(n)
 }
 
 // f3Insert makes p (relative to base) the newest entry of bucket h.
@@ -62,19 +61,22 @@ func f3Len(in []byte, s, t int) uint32 {
 func deflateCompressFast3(c *Compressor, in []byte, os *outputBitstream) {
 	pg := c.pg
 	tbl := pg.f3Tab
-	if uint64(pg.f2Base)+uint64(len(in)) > fsBaseMax {
-		clear(tbl[:])
-		pg.f2Base = fsBaseMin
+	base, prime, wrap := c.fastBegin(&pg.f2Base, len(in), false)
+	if wrap != 0 {
+		fsRebase2(tbl[:], wrap)
 	}
-	base := pg.f2Base
-	pg.f2Base += uint32(len(in))
 
 	seqs := pg.sequences[:]
 	seq := 0
 	c.beginSequences(&seqs[0])
 	litlen := &c.freqs.litlen
 	matched := 0 // bytes of the block covered by matches
-	blockBegin, nextEmit, s := 0, 0, 0
+	// not in C: CompressChunk's history in[:c.histLen] goes into the table
+	// (from prime on), and the search starts after it.
+	for p := prime; p < c.histLen; p++ {
+		f3Insert(tbl, f3Hash(loadLE64(in, p)), base+uint32(p))
+	}
+	blockBegin, nextEmit, s := c.histLen, c.histLen, c.histLen
 	for {
 		sLimit := fsLimit(s, len(in))
 		if useF3LoopAsm {

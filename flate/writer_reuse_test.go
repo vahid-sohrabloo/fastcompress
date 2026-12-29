@@ -81,12 +81,12 @@ func TestWriterReuseMatchesFresh(t *testing.T) {
 // With SetSmallInputTuning on, streams of 16-64 KiB (where the window slides
 // inside a chunk) written whole or in flushed pieces (chunks with the data
 // before them as history), with and without a dictionary, decode to the
-// input at levels 1..4.
+// input at levels 1..6, and so do streams of several 1 MiB chunks.
 func TestWriterSmallInputTuningRoundTrip(t *testing.T) {
 	dicts := [][]byte{nil, streamData(94, 5000), streamData(95, 40000)}
-	for _, level := range []int{1, 2, 3, 4} {
+	for _, level := range []int{1, 2, 3, 4, 5, 6} {
 		for di, dict := range dicts {
-			for i, n := range []int{16385, 30000, 32768, 32769, 50000, 65536, 65537} {
+			for i, n := range []int{16385, 30000, 32768, 32769, 50000, 65536, 65537, 1<<20 + 1, 2<<20 + 70000} {
 				data := streamData(uint64(i+40), n)
 				for _, flushProb := range []float64{0, 0.5} {
 					var b bytes.Buffer
@@ -108,12 +108,10 @@ func TestWriterSmallInputTuningRoundTrip(t *testing.T) {
 	}
 }
 
-// Level 1 with SetSmallInputTuning has its own search for inputs of at most
-// 64 KiB compressed without history: a Writer reaches it for the first
-// chunk of a stream without a dictionary (a stream written whole and closed
-// is then byte-identical to the Compressor's Compress with the tuning on),
-// and uses level 1's usual search for the chunks after a flush (with the
-// data before them as history) and with a dictionary. Every stream decodes.
+// Level 1 with SetSmallInputTuning has its own search: a stream of at most
+// 1 MiB written whole and closed is byte-identical to the Compressor's
+// Compress with the tuning on, and streams with flushes and a dictionary
+// (chunks with the data before them as history) decode.
 func TestWriterLevel1SmallInput(t *testing.T) {
 	c, err := flate.NewCompressor(1)
 	if err != nil {

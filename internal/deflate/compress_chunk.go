@@ -53,6 +53,24 @@ const syncMarkerMaxLen = 5
 // must not overlap either. CompressChunk does not otherwise allocate (but
 // see Compress: with history, more than 2560 bytes of history and src).
 func (c *Compressor) CompressChunk(dst, history, src []byte, final bool) int {
+	return c.compressChunk(dst, history, src, final, false)
+}
+
+// CompressNextChunk is CompressChunk for a chunk that continues the stream
+// of the Compressor's last call: that call was a successful CompressChunk or
+// CompressNextChunk with final == false, and history is the last bytes of
+// its history+src, min(32 KiB, all of them). The searches of the small-input
+// tuning then keep their tables instead of inserting the history again,
+// which would be most of the work of a small chunk; the output can differ
+// from CompressChunk's and then depends on the stream's earlier chunks too.
+// Without the tuning it is CompressChunk.
+func (c *Compressor) CompressNextChunk(dst, history, src []byte, final bool) int {
+	return c.compressChunk(dst, history, src, final, true)
+}
+
+func (c *Compressor) compressChunk(dst, history, src []byte, final, next bool) int {
+	next = next && c.fastRan
+	c.fastRan = false
 	if len(history) > matchfinderWindowSize {
 		history = history[len(history)-matchfinderWindowSize:]
 	}
@@ -71,6 +89,7 @@ func (c *Compressor) CompressChunk(dst, history, src []byte, final bool) int {
 	os.init(dst)
 	c.histLen = len(history)
 	c.nonFinal = !final
+	c.fastNext = next
 	// Deferred so that not even a panic leaves Compress a stale state.
 	defer c.resetChunkState()
 	// The capacity is clamped so that the matchfinders' bounded loads
@@ -88,6 +107,7 @@ func (c *Compressor) CompressChunk(dst, history, src []byte, final bool) int {
 func (c *Compressor) resetChunkState() {
 	c.histLen = 0
 	c.nonFinal = false
+	c.fastNext = false
 }
 
 // chunkInput returns history followed by src as one slice: the caller's

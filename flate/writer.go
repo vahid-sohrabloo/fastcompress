@@ -85,6 +85,7 @@ type Writer struct {
 	// no copy.
 	buf     []byte
 	hist, n int
+	next    bool   // the pending chunk continues the one c compressed last
 	out     []byte // compressed output of one chunk
 
 	err    error
@@ -131,6 +132,7 @@ func (z *Writer) Reset(w io.Writer) {
 	z.w = w
 	z.err = nil
 	z.closed = false
+	z.next = false
 	z.hist, z.n = 0, 0
 	if len(z.dict) > 0 {
 		z.grow(len(z.dict))
@@ -155,12 +157,11 @@ func (z *Writer) SkipIncompressibleMode() SkipMode { return z.c.SkipIncompressib
 
 // SetSmallInputTuning turns the small-input tuning of the Writer's
 // compressor on or off (off by default; see Compressor.SetSmallInputTuning).
-// It applies to the chunks compressed after the call that hold at most
-// 64 KiB, history included (so to streams of at most 64 KiB, and to the
-// last chunk of some longer or flushed ones; at levels 5 and 6 only to
-// the first chunk, without a dictionary), and at level 1 also to a stream
-// of up to 1 MiB without a dictionary and without Flush. It is kept across
-// Reset.
+// It applies to all data compressed after the call, whatever the length of
+// the stream, with or without a dictionary and Flush, and is kept across
+// Reset. Streams that are flushed often gain most: the search tables are
+// kept from one chunk to the next, which without the tuning are filled with
+// the last 32 KiB again after every Flush.
 func (z *Writer) SetSmallInputTuning(on bool) { z.c.SetSmallInputTuning(on) }
 
 // SmallInputTuning reports whether the small-input tuning is on
@@ -251,7 +252,12 @@ func (z *Writer) compress(final bool) error {
 	if bound := z.c.CompressChunkBound(len(src)); len(z.out) < bound {
 		z.out = make([]byte, max(bound, min(2*len(z.out), z.c.CompressChunkBound(chunkSize))))
 	}
-	m := z.c.CompressChunk(z.out, z.buf[:z.hist], src, final)
+	compress := z.c.CompressChunk
+	if z.next {
+		compress = z.c.CompressNextChunk
+	}
+	m := compress(z.out, z.buf[:z.hist], src, final)
+	z.next = !final
 	if m == 0 {
 		// Cannot happen: z.out holds CompressChunkBound(len(src)) bytes.
 		panic("flate: chunk bound violated")

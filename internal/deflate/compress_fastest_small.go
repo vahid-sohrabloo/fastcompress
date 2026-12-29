@@ -1,8 +1,8 @@
 // Not a port: the level 1 compressor of the small-input tuning
 // (SetSmallInputTuning, small_input.go) for inputs of at most fsMaxInput
-// (1 GiB) bytes, and of the Huffman tables (huffman_table.go) for inputs of at
-// most smallInputMax bytes, compressed without history and without
-// SetSkipIncompressible's SkipSafe (SkipFast's estimate runs first, in
+// (1 GiB) bytes, history included, and of the Huffman tables
+// (huffman_table.go) for inputs of at most smallInputMax bytes without
+// history, compressed without SetSkipIncompressible's SkipSafe (SkipFast's estimate runs first, in
 // runImpl, and this search stores incompressible blocks itself). It is a faster, simpler search than libdeflate's
 // level 1, in the style of klauspost/compress's fast flate levels:
 //
@@ -24,7 +24,8 @@
 //     length every call, so the entries of earlier calls (and the zero
 //     entries of a new table) map to positions past the input and are
 //     rejected by the window check. The output depends only on the input,
-//     not on the earlier calls.
+//     not on the earlier calls (but for a CompressNextChunk, whose run
+//     continues with the entries of the chunk before, fastBegin).
 //
 // On amd64 and arm64 the search loop of a segment runs in assembly
 // (fsLoopAsm, compress_fastest_small_{amd64,arm64}.s), with the same output:
@@ -161,12 +162,63 @@ func fsValid(s int, rel uint32) bool {
 }
 
 // useFastestSmall reports whether deflateCompressFastestSmall compresses
-// an n-byte input (level 1 only). A first chunk of more than smallInputMax
-// bytes with more to follow is left to the search its next chunks get (they
-// have history), so that a long stream is compressed in one way.
+// an n-byte input, history included (level 1 only): with the tuning
+// (fastTerms), or with a Huffman table for a small one without history.
 func (c *Compressor) useFastestSmall(n int) bool {
-	return (c.smallInput || c.huff != nil && n >= huffMinBlock && n <= smallInputMax) && n <= fsMaxInput && n >= fsMinInput && c.histLen == 0 && (!c.skipIncompressible || c.skip.fast) &&
-		(n <= smallInputMax || !c.nonFinal)
+	return c.fastTerms(n) || c.huff != nil && n >= huffMinBlock && n <= smallInputMax && c.histLen == 0 &&
+		(!c.skipIncompressible || c.skip.fast)
+}
+
+// fastTerms reports whether the searches of the small-input tuning
+// (compress_fastest_small.go, compress_fast{2,3,4,5}.go) take an n-byte
+// input, of which the first c.histLen bytes are history. The search and the
+// segment limits (fsLimit) need fsMinInput bytes after the history.
+func (c *Compressor) fastTerms(n int) bool {
+	return c.smallInput && n <= fsMaxInput && n-c.histLen >= fsMinInput && (!c.skipIncompressible || c.skip.fast)
+}
+
+// fastBegin starts a run of one of those searches on n bytes, the first
+// c.histLen of them history, and returns the base of its table entries and
+// the first history position to insert before the search. next is the base
+// after the last run; it is advanced. wide is the search's choice of hash.
+//
+// Usually the whole history is inserted. When the run continues the stream
+// of the last run (CompressNextChunk) and that run used the same table and
+// hash, the table holds the history already: the base is then set back, so
+// that the entries map to the same bytes in this input, and only the
+// positions after the last one that run could search are inserted.
+//
+// If wrap is not 0 the bases are used up and start again at fsBaseMin: the
+// caller must then lower every entry by wrap (fsRebase). Neither that nor
+// the entries of earlier streams change the output.
+func (c *Compressor) fastBegin(next *uint32, n int, wide bool) (base uint32, prime int, wrap uint32) {
+	base = *next
+	if c.fastNext && c.fastWide == wide {
+		base -= uint32(c.histLen)
+		prime = max(0, c.histLen-(fsInputMargin-2))
+	}
+	if uint64(base)+uint64(n) > fsBaseMax {
+		wrap = base - fsBaseMin
+		base = fsBaseMin
+	}
+	*next = base + uint32(n)
+	c.fastRan, c.fastWide = true, wide
+	return base, prime, wrap
+}
+
+// fsRebase lowers the entries of tbl by d; those below d become zero
+// entries (never valid, as every entry below fsBaseMin).
+func fsRebase(tbl []uint32, d uint32) {
+	for i, e := range tbl {
+		tbl[i] = max(e, d) - d
+	}
+}
+
+// fsRebase2 is fsRebase for buckets of two.
+func fsRebase2(tbl [][2]uint32, d uint32) {
+	for i := range tbl {
+		fsRebase(tbl[i][:], d)
+	}
 }
 
 // fsLoopState is the state of the search loop fsLoopAsm runs (the locals
@@ -188,19 +240,17 @@ type fsLoopState struct {
 func deflateCompressFastestSmall(c *Compressor, in []byte, os *outputBitstream) {
 	pf := c.pf
 	tbl := pf.fsTab
-	if uint64(pf.fsBase)+uint64(len(in)) > fsBaseMax {
-		clear(tbl[:])
-		pf.fsBase = fsBaseMin
+	base, prime, wrap := c.fastBegin(&pf.fsBase, len(in), len(in) > smallInputMax)
+	if wrap != 0 {
+		fsRebase(tbl[:], wrap)
 	}
-	base := pf.fsBase
-	pf.fsBase += uint32(len(in))
 
 	seqs := pf.sequences[:]
 	seq := 0
 	c.beginSequences(&seqs[0])
 	litlen := &c.freqs.litlen
 	huff := c.huff
-	if len(in) > smallInputMax {
+	if len(in) > smallInputMax || c.histLen > 0 {
 		huff = nil
 	}
 	matched := 0             // bytes of the block covered by matches
@@ -211,7 +261,12 @@ func deflateCompressFastestSmall(c *Compressor, in []byte, os *outputBitstream) 
 	if len(in) > smallInputMax {
 		sh, mul, wide = 16, fsHashMul6, 1
 	}
-	blockBegin, nextEmit, s := 0, 0, 0
+	// not in C: CompressChunk's history in[:c.histLen] goes into the table
+	// (from prime on), and the search starts after it.
+	for p := prime; p < c.histLen; p++ {
+		tbl[fsHashW(loadLE64(in, p), sh, mul)] = base + uint32(p)
+	}
+	blockBegin, nextEmit, s := c.histLen, c.histLen, c.histLen
 	// The input is searched in segments that end at sLimit (constant in the
 	// search loop, which is faster than a limit that follows the blocks).
 	for {
