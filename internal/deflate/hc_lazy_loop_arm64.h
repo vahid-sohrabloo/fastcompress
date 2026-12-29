@@ -1,13 +1,22 @@
 // The body of lazyLoopAsm (hc_matchfinder_arm64.s) and of its biased variant
-// (HCBIAS, see hc_greedy_loop_arm64.h).
+// (HCBIAS, see hc_greedy_loop_arm64.h), and of both on hcRowMatchfinder
+// (HCROWS: R0 is then mf, an argument after pg, so the arguments after it
+// are LARGS bytes further).
 
+#ifdef HCROWS
+#define LARGS 8
+	MOVD  mf+8(FP), R0
+#else
+#define LARGS 0
 	MOVD  pg+0(FP), R0
-	MOVD  freqs+8(FP), R22
-	MOVD  stats+16(FP), R23
-	MOVD  in_base+24(FP), R3
-	MOVD  in_len+32(FP), R13
+#endif
+	MOVD  pg+0(FP), R19
+	MOVD  freqs+8+LARGS(FP), R22
+	MOVD  stats+16+LARGS(FP), R23
+	MOVD  in_base+24+LARGS(FP), R3
+	MOVD  in_len+32+LARGS(FP), R13
 	ADD   R3, R13, R25           // in_end
-	MOVD  st+48(FP), R12
+	MOVD  st+48+LARGS(FP), R12
 	MOVD  0(R12), R1
 	ADD   R3, R1, R1
 	MOVD  8(R12), R2
@@ -26,10 +35,10 @@
 	ADD   R3, R13, R13
 	MOVD  R13, L_RECALC(RSP)
 	MOVD  40(R12), R13
-	ADD   $GSEQ_OFF, R0, R24
+	ADD   $GSEQ_OFF, R19, R24
 	ADD   R13<<3, R24, R24       // seq
 	MOVD  $GSEQ_END, R13
-	ADD   R0, R13, R13
+	ADD   R19, R13, R13
 	MOVD  R13, L_SEQEND(RSP)
 	MOVWU 48(R12), R6
 	ANDW  $0x7FFF, R6, R6        // next_hashes[0] (masked: hcSearch's entry condition)
@@ -158,13 +167,14 @@ lend:
 	BLT   lstep
 
 ldone:
-	MOVD in_base+24(FP), R3
-	MOVD st+48(FP), R12
+	MOVD in_base+24+LARGS(FP), R3
+	MOVD st+48+LARGS(FP), R12
 	SUB  R3, R1, R1
 	MOVD R1, 0(R12)
 	SUB  R3, R2, R2
 	MOVD R2, 8(R12)
-	ADD  $GSEQ_OFF, R0, R13
+	MOVD pg+0(FP), R13
+	ADD  $GSEQ_OFF, R13, R13
 	SUB  R13, R24, R24
 	LSR  $3, R24, R24
 	MOVD R24, 40(R12)
@@ -173,3 +183,4 @@ ldone:
 	MOVW R15, 60(R12)
 	MOVW R16, 64(R12)
 	RET
+#undef LARGS

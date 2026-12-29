@@ -82,15 +82,15 @@ func deflateCompressLazyGeneric(c *Compressor, in []byte, os *outputBitstream, l
 	stats := &c.splitStats
 	// not in C (hc_rows.go): the chains as rows of links with the assembly
 	// loop, except on small inputs; the output is the same.
-	rows := useHCRows && (useLazyLoopAsm || hcRowsGo) && inEnd > hcRowsMinInput
+	rows := useHCRows && (useLazyLoopAsm || hcRowsGo) && inEnd > hcRowsMinInput &&
+		c.compressionLevel >= hcRowsMinLevel
 	if rows && pg.rowMf == nil {
 		pg.rowMf = new(hcRowMatchfinder)
 	}
 
 	// not in C (matchfinder_bias.go): a small input is run biased, mostly
 	// without an init; no sparse reset follows it (runClean false). (Only
-	// with an assembly loop for the matchfinder, as below: arm64 has none
-	// for the rows.)
+	// with an assembly loop for the matchfinder, as below.)
 	biased := useLazyLoopAsm && (!rows || hcRowsDefault) && c.hcBiased(inEnd)
 	if biased && rows {
 		bias, init := hcBiasStart(&pg.rowLeft, inEnd)

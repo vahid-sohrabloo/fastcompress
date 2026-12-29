@@ -1,7 +1,9 @@
 // The body of hcSearch (hc_matchfinder_arm64.s) and its variants: without
 // HC3ON there is no hash3 (hc_nohash3.go: best_len >= 3 then, and R6 is left
 // alone); with HCBIAS defined the run is biased (matchfinder_bias.go): the
-// cutoff is an input (R3) and the window never slides.
+// cutoff is an input (R3) and the window never slides. With HCROWS defined
+// the chains are rows of links (hc_rows.go): R20 is &rowTab, and R19 points to
+// the next link of the walk from the insertion on.
 
 	SUB  R2, R1, R13             // cur_pos
 #ifndef HCBIAS
@@ -12,7 +14,7 @@
 	MOVD  $0x8000, R14
 	VDUP  R14, V5.H8
 	MOVD  R0, R14
-	MOVD  $4096, R19
+	MOVD  $HCSLIDEN, R19
 
 slide:
 	VLD1  (R14), [V0.H8, V1.H8, V2.H8, V3.H8]
@@ -45,8 +47,18 @@ noslide:
 	MOVH  R13, (R0)(R6<<1)       // hash3Tab[hash3] = cur_pos
 #endif
 	MOVH  R13, (R21)(R7<<1)      // hash4Tab[hash4] = cur_pos
+#ifdef HCROWS
+	ANDW  $0x7FFF, R10, R19
+	ADD   R19<<3, R20, R19       // the row of cur_node4, the walk's first
+	MOVD  (R19), R14
+	LSL   $16, R14, R14
+	BFXIL $0, R10, $16, R14
+	ANDW  $0x7FFF, R13, R11
+	MOVD  R14, (R20)(R11<<3)     // rowTab[cur_pos & 0x7FFF]
+#else
 	ANDW  $0x7FFF, R13, R14
 	MOVH  R10, (R20)(R14<<1)     // nextTab[cur_pos & 0x7FFF] = cur_node4
+#endif
 	MOVWU 1(R1), R14
 #ifdef HC3ON
 	ANDW  $0xFFFFFF, R14, R6
@@ -90,7 +102,7 @@ loop4:
 	MOVWU (R11), R14
 	CMPW  R9, R14
 	BEQ   candidate
-	NEXTNODE(loop4, out)
+	HCNEXT(loop4, out, nx4)
 
 have4:
 	CMP   R3, R10
@@ -116,7 +128,7 @@ loop5:
 	BEQ   candidate
 
 next5:
-	NEXTNODE(loop5, out)
+	HCNEXT(loop5, out, nx5)
 
 candidate:
 	// R13 = lz_extend(strptr, matchptr, 4, max_len)
@@ -127,8 +139,8 @@ ext8:
 	CMPW  R15, R14
 	BHI   ext1
 	MOVD  (R11)(R13), R14
-	MOVD  (R1)(R13), R19
-	EOR   R19, R14, R14
+	MOVD  (R1)(R13), HCTMP
+	EOR   HCTMP, R14, R14
 	CBNZ  R14, extDiff
 	ADD   $8, R13, R13
 	JMP   ext8
@@ -137,8 +149,8 @@ ext1:
 	CMPW  R15, R13
 	BHS   extended
 	MOVBU (R11)(R13), R14
-	MOVBU (R1)(R13), R19
-	CMPW  R14, R19
+	MOVBU (R1)(R13), HCTMP
+	CMPW  R14, HCTMP
 	BNE   extended
 	ADD   $1, R13, R13
 	JMP   ext1
@@ -155,7 +167,7 @@ extended:
 	MOVD  R11, R8
 	CMPW  R16, R5
 	BHS   out                    // best_len >= nice_len
-	NEXTNODE(newBest, out)
+	HCNEXT(newBest, out, nxb)
 
 out:
 	RET

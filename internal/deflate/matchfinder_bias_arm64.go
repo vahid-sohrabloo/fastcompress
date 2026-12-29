@@ -23,7 +23,3 @@ func greedyLoopBiasNoH3Asm(pg *greedyState, freqs *deflateFreqs, stats *blockSpl
 //
 //go:noescape
 func lazyLoopBiasAsm(pg *greedyState, freqs *deflateFreqs, stats *blockSplitStats, in []byte, st *lazyLoopState)
-
-// lazyRowLoopBiasAsm is never called (hcRowsDefault is false).
-func lazyRowLoopBiasAsm(*greedyState, *hcRowMatchfinder, *deflateFreqs, *blockSplitStats, []byte, *lazyLoopState) {
-}

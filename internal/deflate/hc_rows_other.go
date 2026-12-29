@@ -1,9 +1,12 @@
-//go:build !amd64 || appengine || noasm || purego || !gc
+//go:build !(amd64 || arm64) || appengine || noasm || purego || !gc
 
 package deflate
 
 // hcRowsDefault: no assembly for the rows in this build.
 const hcRowsDefault = false
+
+// hcRowsMinLevel: the lowest level that uses the rows (in the tests).
+const hcRowsMinLevel = 5
 
 // hcRowLongestMatchAsmForTest is the Go method.
 func hcRowLongestMatchAsmForTest(mf *hcRowMatchfinder, in []byte, inBase *int, inNext int,
@@ -12,6 +15,6 @@ func hcRowLongestMatchAsmForTest(mf *hcRowMatchfinder, in []byte, inBase *int, i
 }
 
 // lazyRowLoopAsm is never called: deflateCompressLazyGeneric calls it only
-// when hcRowsDefault is true (useLazyLoopAsm may be true here, on arm64).
+// when hcRowsDefault is true.
 func lazyRowLoopAsm(*greedyState, *hcRowMatchfinder, *deflateFreqs, *blockSplitStats, []byte, *lazyLoopState) {
 }

@@ -32,8 +32,8 @@ import "encoding/binary"
 const hcRowLinks = 4
 
 // useHCRows selects hcRowMatchfinder for the lazy compressors (levels
-// 5..9; hcRowsDefault: on where the assembly loop has it, amd64; a variable
-// for the tests).
+// hcRowsMinLevel..9; hcRowsDefault: on where the assembly loop has it, amd64
+// and arm64; a variable for the tests).
 var useHCRows = hcRowsDefault
 
 // hcRowsGo selects the rows also when the assembly loop is off. The Go loop
