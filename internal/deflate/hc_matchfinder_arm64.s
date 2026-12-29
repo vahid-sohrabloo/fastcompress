@@ -5,12 +5,14 @@
 // branch, with lz_extend (lib/matchfinder_common.h) and the window slide
 // (hc_matchfinder_slide_window = matchfinder_rebase of the whole struct, NEON)
 // written in: the HCSEARCH macro of hc_matchfinder_amd64.s step for step, as
-// a Go-callable routine (the compressor loops stay in Go on arm64).
+// a Go-callable routine, and the per-position loops of the greedy and lazy
+// compressors around it (greedyLoopAsm, lazyLoopAsm).
 // Semantics are those of hcMatchfinder.longestMatch (the Go reference,
 // statement for statement).
 //
 // Preemption: hcLongestMatchAsm is NOSPLIT assembly; one call walks at most
 // max_search_depth nodes and slides the 256 KiB matchfinder at most once.
+// The loops return at the latest at the end of a block.
 
 #include "textflag.h"
 
@@ -32,7 +34,7 @@
 	JMP   out
 
 // hcSearch: the search (hc_matchfinder_longest_match) with a register
-// interface, for hcLongestMatchAsm and lazyLoopAsm. In: R0 mf, R1 strptr,
+// interface, for hcLongestMatchAsm, greedyLoopAsm and lazyLoopAsm. In: R0 mf, R1 strptr,
 // R2 in_base, R4 max_search_depth, R5 best_len, R6 / R7 next_hashes[0] /
 // [1] (masked to 15 / 16 bits), R15 max_len, R16 nice_len, R17 the lz_hash
 // multiplier, R20 &nextTab, R21 &hash4Tab. Out: R5 best_len, R8
@@ -267,7 +269,7 @@ TEXT ·hcLongestMatchAsm(SB), NOSPLIT, $16-80
 #define OBS_MATCH 32
 #define OBS_NUM 80
 
-// The lazy loop's frame slots (offsets from RSP).
+// The frame slots of the greedy and lazy loops (offsets from RSP).
 #define L_BLOCKBEGIN 8
 #define L_RECALC 16
 #define L_SEQEND 24
@@ -420,6 +422,127 @@ ns: \
 dn: \
 	MOVD  L_CNT(RSP), R13; \
 	ADD   R13, R1, R1
+
+// func greedyLoopAsm(pg *greedyState, freqs *deflateFreqs, stats *blockSplitStats, in []byte,
+//	st *greedyLoopState)
+//
+// The per-position loop of deflate_compress_greedy, greedyLoopAsm of
+// hc_matchfinder_amd64.s with the searches through hcSearch:
+// adjust_max_and_nice_len, the search (best_len min_len - 1,
+// max_search_depth), the literal choice (no match of min_len, or a length 3
+// match farther than 4096) or the match and the skip of its other length - 1
+// positions. It returns after the first position at which in_next >=
+// in_max_block_end, seq reaches SEQ_STORE_LENGTH or ready_to_check_block
+// holds (the Go loop then evaluates should_end_block). Semantics are those
+// of the Go loop of deflateCompressGreedy. Registers across positions: as
+// lazyLoopAsm's.
+//
+// BOUNDS: preconditions (kept by deflateCompressGreedy): 0 <= st.inNext -
+// st.inCurBase <= 32768; st.inBlockBegin <= st.inNext < st.inMaxBlockEnd <=
+// len(in); 0 <= st.seq < 50000; 1 <= st.minLen; st.niceLen <= 258; the
+// matchfinder invariant of hcLongestMatchAsm's BOUNDS; st.nextHash3 /
+// st.nextHash4 are masked on entry. Each search runs after LADJUST from
+// max_len 258, so max_len <= len(in) - in_next and nice_len <= max_len (the
+// search's preconditions; hcLongestMatchAsm's BOUNDS give its accesses).
+// Other accesses: a literal reads in[in_next]; a skip, the sequences, freqs
+// and stats as lazyLoopAsm's (one position adds at most one match); st; the
+// 80-byte frame.
+// C: deflate_compress_greedy (the inner loop of a block)
+TEXT ·greedyLoopAsm(SB), NOSPLIT, $80-56
+	MOVD  pg+0(FP), R0
+	MOVD  freqs+8(FP), R22
+	MOVD  stats+16(FP), R23
+	MOVD  in_base+24(FP), R3
+	MOVD  in_len+32(FP), R13
+	ADD   R3, R13, R25           // in_end
+	MOVD  st+48(FP), R12
+	MOVD  0(R12), R1
+	ADD   R3, R1, R1
+	MOVD  8(R12), R2
+	ADD   R3, R2, R2
+	MOVD  16(R12), R13
+	ADD   R3, R13, R13
+	MOVD  R13, L_BLOCKBEGIN(RSP)
+	MOVD  24(R12), R26
+	ADD   R3, R26, R26           // in_max_block_end
+	MOVD  32(R12), R13
+	ADD   $GSEQ_OFF, R0, R24
+	ADD   R13<<3, R24, R24       // seq
+	MOVD  $GSEQ_END, R13
+	ADD   R0, R13, R13
+	MOVD  R13, L_SEQEND(RSP)
+	MOVWU 40(R12), R6
+	ANDW  $0x7FFF, R6, R6        // next_hashes[0] (masked: hcSearch's entry condition)
+	MOVWU 44(R12), R7
+	ANDW  $0xFFFF, R7, R7        // next_hashes[1]
+	MOVWU 48(R12), R13
+	MOVD  R13, L_MINLEN(RSP)
+	MOVD  $258, R15              // max_len
+	MOVWU 52(R12), R16           // nice_len
+	MOVWU 56(R12), R13
+	MOVD  R13, L_DEPTH(RSP)
+	MOVW  $0x1E35A7BD, R17
+	ADD   $NEXT_OFF, R0, R20
+	ADD   $HASH4_OFF, R0, R21
+
+gstep:
+	LADJUST(gadj)
+	MOVD L_MINLEN(RSP), R5
+	SUBW $1, R5, R5              // best_len = min_len - 1
+	MOVD L_DEPTH(RSP), R4
+	BL   hcSearch<>(SB)
+	MOVD L_MINLEN(RSP), R13
+	CMPW R13, R5
+	BLO  glit                    // length < min_len
+	SUB  R8, R1, R12             // offset
+	CMPW $3, R5
+	BNE  gmatch
+	CMP  $4096, R12
+	BHI  glit                    // length == DEFLATE_MIN_MATCH_LEN && offset > 4096
+
+gmatch:
+	LMATCH
+	ADD  $1, R1, R1
+	SUBW $1, R5, R4
+	LSKIP(gsk, gsl, gns, gdn)
+	MOVD L_SEQEND(RSP), R13
+	CMP  R13, R24
+	BHS  gdone                   // (only a match advances seq)
+	JMP  gend
+
+glit:
+	LLIT(0)
+	ADD  $1, R1, R1
+
+gend:
+	CMP   R26, R1
+	BHS   gdone
+	// ready_to_check_block(&c->split_stats, in_block_begin, in_next, in_end)
+	MOVWU OBS_NUM(R23), R13
+	CMPW  $512, R13
+	BLO   gstep
+	MOVD  L_BLOCKBEGIN(RSP), R13
+	SUB   R13, R1, R13
+	CMP   $5000, R13
+	BLT   gstep
+	SUB   R1, R25, R13
+	CMP   $5000, R13
+	BLT   gstep
+
+gdone:
+	MOVD in_base+24(FP), R3
+	MOVD st+48(FP), R12
+	SUB  R3, R1, R1
+	MOVD R1, 0(R12)
+	SUB  R3, R2, R2
+	MOVD R2, 8(R12)
+	ADD  $GSEQ_OFF, R0, R13
+	SUB  R13, R24, R24
+	LSR  $3, R24, R24
+	MOVD R24, 32(R12)
+	MOVW R6, 40(R12)
+	MOVW R7, 44(R12)
+	RET
 
 // func lazyLoopAsm(pg *greedyState, freqs *deflateFreqs, stats *blockSplitStats, in []byte,
 //	st *lazyLoopState)

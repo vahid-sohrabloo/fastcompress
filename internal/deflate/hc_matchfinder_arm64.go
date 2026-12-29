@@ -9,8 +9,8 @@ import (
 )
 
 // useHCSearchAsm selects hcLongestMatchAsm for the searches of
-// deflateCompressGreedy (levels 2..4) and of deflateCompressLazyGeneric
-// where lazyLoopAsm does not run. It
+// deflateCompressGreedy and deflateCompressLazyGeneric where greedyLoopAsm
+// and lazyLoopAsm do not run. It
 // needs only baseline arm64 (NEON for the window slide), so it is always
 // available; the switch exists for the assembly equivalence tests.
 var useHCSearchAsm bool
@@ -54,12 +54,45 @@ func hcLongestMatch258AsmForTest(mf *hcMatchfinder, in []byte, inBase *int, inNe
 	return hcLongestMatchAsm(mf, in, inBase, inNext, bestLen, 258, niceLen, maxSearchDepth, nextHashes)
 }
 
-// useGreedyLoopAsm is false: arm64 has the search in assembly, not the
-// whole greedy loop.
-const useGreedyLoopAsm = false
+// useGreedyLoopAsm selects greedyLoopAsm for the per-position loop of
+// deflateCompressGreedy (always available, like useHCSearchAsm).
+var useGreedyLoopAsm bool
 
-// greedyLoopAsm is never called (useGreedyLoopAsm is false).
-func greedyLoopAsm(*greedyState, *deflateFreqs, *blockSplitStats, []byte, *greedyLoopState) {}
+func init() {
+	cpu.RegisterAsm("deflate.greedyLoop", &useGreedyLoopAsm, func() bool { return true })
+}
+
+// The field offsets of greedyLoopState that greedyLoopAsm uses.
+const (
+	_ = uint(unsafe.Offsetof(greedyLoopState{}.inCurBase) - 8)
+	_ = uint(8 - unsafe.Offsetof(greedyLoopState{}.inCurBase))
+	_ = uint(unsafe.Offsetof(greedyLoopState{}.inBlockBegin) - 16)
+	_ = uint(16 - unsafe.Offsetof(greedyLoopState{}.inBlockBegin))
+	_ = uint(unsafe.Offsetof(greedyLoopState{}.inMaxBlockEnd) - 24)
+	_ = uint(24 - unsafe.Offsetof(greedyLoopState{}.inMaxBlockEnd))
+	_ = uint(unsafe.Offsetof(greedyLoopState{}.seq) - 32)
+	_ = uint(32 - unsafe.Offsetof(greedyLoopState{}.seq))
+	_ = uint(unsafe.Offsetof(greedyLoopState{}.nextHash3) - 40)
+	_ = uint(40 - unsafe.Offsetof(greedyLoopState{}.nextHash3))
+	_ = uint(unsafe.Offsetof(greedyLoopState{}.nextHash4) - 44)
+	_ = uint(44 - unsafe.Offsetof(greedyLoopState{}.nextHash4))
+	_ = uint(unsafe.Offsetof(greedyLoopState{}.minLen) - 48)
+	_ = uint(48 - unsafe.Offsetof(greedyLoopState{}.minLen))
+	_ = uint(unsafe.Offsetof(greedyLoopState{}.niceLen) - 52)
+	_ = uint(52 - unsafe.Offsetof(greedyLoopState{}.niceLen))
+	_ = uint(unsafe.Offsetof(greedyLoopState{}.maxSearchDepth) - 56)
+	_ = uint(56 - unsafe.Offsetof(greedyLoopState{}.maxSearchDepth))
+)
+
+// greedyLoopAsm runs the per-position loop of deflateCompressGreedy (search,
+// literals and matches with the block split statistics, skips) from
+// st.inNext, and returns after the first position at which the block may end,
+// with st updated, the sequences, c.freqs and stats filled like the Go loop
+// would. Its preconditions are listed in the BOUNDS block.
+// C: deflate_compress_greedy
+//
+//go:noescape
+func greedyLoopAsm(pg *greedyState, freqs *deflateFreqs, stats *blockSplitStats, in []byte, st *greedyLoopState)
 
 // useLazyLoopAsm selects lazyLoopAsm for the per-position loop of
 // deflateCompressLazyGeneric (always available, like useHCSearchAsm).
@@ -135,9 +168,15 @@ const (
 //go:noescape
 func lazyLoopAsm(pg *greedyState, freqs *deflateFreqs, stats *blockSplitStats, in []byte, st *lazyLoopState)
 
-// hasGreedyLoopAsm is false: no assembly greedy loop in this build.
-func hasGreedyLoopAsm(_, _ uint) bool { return false }
+// hasGreedyLoopAsm reports whether runGreedyLoopAsm has an assembly loop
+// for the hash orders b3 / b4 (and useGreedyLoopAsm is on): only for the full
+// orders on arm64.
+func hasGreedyLoopAsm(b3, b4 uint) bool {
+	return useGreedyLoopAsm && b3 == hcMatchfinderHash3Order && b4 == hcMatchfinderHash4Order
+}
 
-// runGreedyLoopAsm is never called (hasGreedyLoopAsm is false).
-func runGreedyLoopAsm(uint, *greedyState, *deflateFreqs, *blockSplitStats, []byte, *greedyLoopState) {
+// runGreedyLoopAsm runs greedyLoopAsm (hasGreedyLoopAsm must hold).
+func runGreedyLoopAsm(_ uint, pg *greedyState, freqs *deflateFreqs, stats *blockSplitStats, in []byte,
+	st *greedyLoopState) {
+	greedyLoopAsm(pg, freqs, stats, in, st)
 }
