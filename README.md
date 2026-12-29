@@ -27,13 +27,15 @@ go get github.com/vahid-sohrabloo/fastcompress
 
 ![Every library's speed against fastcompress](bench/img/headline.svg)
 
-- **Faster than every other Go library**, for compression and
-  decompression, in all three formats (the closest: klauspost's two
-  fastest DEFLATE levels, 4-5% behind our fastest, with output 6-9% larger): at the same output size, klauspost
+- **Faster than the other Go libraries**, for compression and
+  decompression, in all three formats, with one exception: klauspost's two
+  fastest DEFLATE levels are as fast as our fastest default level, with
+  output 6-9% larger (the opt-in
+  [`SetSmallInputTuning`](#small-inputs) is faster there too). At the same output size, klauspost
   needs about **1.8x our time** to compress zstd and **1.8x** to compress
   DEFLATE, Go's `compress/flate` about **2.1x**, and pierrec/lz4 about
   **1.7x**; to decompress, Go's `compress/flate` needs **4.4x** our time,
-  klauspost **3.3x** (DEFLATE) and **1.2x** (zstd), pierrec/lz4 **1.2x**.
+  klauspost **3.4x** (DEFLATE) and **1.2x** (zstd), pierrec/lz4 **1.2x**.
 - **As fast as C**, with C's exact output: zstd and LZ4 within a few
   percent of the C library either way, DEFLATE compression about 26% faster
   than libdeflate (the grey bars). Sorted `uint64` columns (timestamps,
@@ -171,16 +173,16 @@ fast it is compared with the other library's level (Silesia, one core):
 | `compress/flate` or klauspost DEFLATE level | Our level | Speed vs klauspost | Speed vs `compress/flate` |
 |---|---|---|---|
 | 1 to 4 | 1 | 1.0x to 1.6x | 1.2x to 1.9x |
-| 5 | 2 | 1.4x | 1.7x |
-| 6 (their default) | 3 | 1.4x | 1.6x |
-| 7 to 9 | 5 | 1.9x to 7.1x | 2.0x to 8.1x |
+| 5 | 2 | 1.4x | 1.6x |
+| 6 (their default) | 3 | 1.3x | 1.6x |
+| 7 to 9 | 5 | 1.8x to 7.0x | 2.0x to 8.1x |
 
 | klauspost zstd `EncoderLevel` | Our C level (`WithEncoderZstdLevel`) | Speed vs klauspost |
 |---|---|---|
-| `SpeedFastest` | 1 | 1.5x |
+| `SpeedFastest` | 1 | 1.6x |
 | `SpeedDefault` | 3 | 1.3x |
 | `SpeedBetterCompression` | 4 | 1.8x |
-| `SpeedBestCompression` | 8 | 2.2x |
+| `SpeedBestCompression` | 8 | 2.3x |
 
 Our zstd `EncoderLevel`s run C's levels 1, 3, 7 and 11 (see
 [Encoder output](#encoder-output)). They give smaller output than

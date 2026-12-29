@@ -22,20 +22,22 @@ compression ratio, from every level), decompression on the same data.
   level 12); LZ4 at **106%** and **101%** of C lz4's.
 - **Decompression against the other Go libraries** (every library decodes
   the same C-made data, so the bars compare like with like): we decode
-  DEFLATE about **4.4x as fast as Go's `compress/flate`** and **3.3x as fast
+  DEFLATE about **4.4x as fast as Go's `compress/flate`** and **3.4x as fast
   as klauspost**, zstd **1.2x as fast as klauspost**, and LZ4 **1.2x as fast
   as pierrec/lz4**.
 - **Compression against the other Go libraries: faster at the same output
-  size, at every level; the closest are klauspost's DEFLATE levels 1 and
-  2.** Their level N is not C's level N (most do less
-  work and write larger output), so the chart below compares speed at the
+  size at every level but two: klauspost's DEFLATE levels 1 and 2 are as
+  fast as our fastest default level, for larger output.** Their level N is
+  not C's level N (most do less work and write larger output), so the chart below compares speed at the
   same compression ratio, across every level of every library. At the same
   ratio we compress **1.5x to 2.6x as fast as klauspost** (zstd), **1.0x to
-  7.1x as fast as klauspost** and **1.2x to 8.1x as fast as Go's
+  7.0x as fast as klauspost** and **1.2x to 8.1x as fast as Go's
   `compress/flate`** (DEFLATE), and **1.4x to 2.0x as fast as pierrec/lz4**
-  (LZ4). The two closest points are klauspost's DEFLATE levels 1 and 2
-  (1.04x and 1.05x; the three runs agree within 2%), whose output is 9% and
-  6% larger than our fastest level's.
+  (LZ4). At klauspost's DEFLATE levels 1 and 2 (v1.20.5) our level 1
+  runs at 0.99x and 1.00x of their speed (0.98x to 1.04x over five runs),
+  and their output is 9% and 6% larger. The opt-in
+  [`SetSmallInputTuning`](#deflate-gzip-and-zlib) is faster than klauspost at
+  levels 1 and 2 as well.
 
 ![Compression speed against ratio, every level of every library](bench/img/frontier.svg)
 
@@ -43,12 +45,17 @@ Single-threaded, Silesia corpus, on one core of an AMD EPYC 9454P (a
 shared server). The tables are the median of five interleaved
 runs, as geometric means over every file, block size and level: zstd and
 LZ4 measured on 2026-12-23, DEFLATE decompression on 2026-12-23 and
-2026-12-24, DEFLATE compression on 2026-12-25. The speed-against-ratio
+2026-12-24, DEFLATE compression on 2026-12-25. klauspost/compress was
+measured again as v1.20.5 on 2026-12-29, in five runs interleaved with C and
+ours; its columns are its share of C's speed in those runs (in which our
+own share was within 1.5 points of the figures here at every level, but for
+DEFLATE compression at levels 1 and 9, 2.3 and 2.4 points lower). The speed-against-ratio
 figures are one input per codec at every
-level, the fastest of three runs (`bench/sweep.sh`, 2026-12-25). Treat
+level: zstd and DEFLATE the fastest of five interleaved runs on 2026-12-29,
+LZ4 the fastest of three (`bench/sweep.sh`, 2026-12-25). Treat
 differences of a few percent as noise. The per-codec sections below have
 every row; the charts come from `bench/plot.py` and were redrawn from
-these numbers on 2026-12-27.
+these numbers on 2026-12-29.
 
 <table>
 <tr><th></th><th>compression: speed against ratio</th><th>decompression: % of C</th></tr>
@@ -71,29 +78,29 @@ comparison.
 
 ### zstd by level
 
-Against C zstd v1.5.7 and klauspost/compress/zstd v1.20.3 (16
+Against C zstd v1.5.7 and klauspost/compress/zstd v1.20.5 (16
 Silesia rows per level; [details](#zstd)):
 
 | level | compression: ours / klauspost | ratio: C and ours / klauspost | decompression: ours / klauspost |
 |---|---|---|---|
-| 1 | 104.3% / 73.8% | 2.877 / 2.844 | 100.1% / 83.4% |
-| 3 | 105.2% / 78.0% | 3.146 / 3.087 | 101.4% / 86.3% |
-| 7 | 102.2% / 158.7% | 3.453 / 3.236 | 101.5% / 86.1% |
-| 11 | 108.0% / 87.1% | 3.591 / 3.483 | 101.4% / 87.0% |
-| **all** | **104.9%** / 94.5% | 3.255 / 3.154 | **101.1%** / 85.7% |
+| 1 | 104.3% / 72.4% | 2.877 / 2.844 | 100.1% / 83.0% |
+| 3 | 105.2% / 77.4% | 3.146 / 3.087 | 101.4% / 85.8% |
+| 7 | 102.2% / 156.5% | 3.453 / 3.236 | 101.5% / 85.9% |
+| 11 | 108.0% / 81.8% | 3.591 / 3.483 | 101.4% / 86.8% |
+| **all** | **104.9%** / 92.1% | 3.255 / 3.154 | **101.1%** / 85.4% |
 
 ### DEFLATE by level
 
 Against libdeflate v1.26, Go's `compress/flate` and
-klauspost/compress/flate v1.20.3 (15 Silesia rows per level; the Go
+klauspost/compress/flate v1.20.5 (15 Silesia rows per level; the Go
 libraries have no levels 10 to 12; [details](#deflate-gzip-and-zlib)):
 
 | level | compression: ours / `compress/flate` / klauspost | ratio: libdeflate and ours / the other two | decompression: ours / `compress/flate` / klauspost |
 |---|---|---|---|
-| 1 | 106.8% / 88.6% / 105.7% | 2.810 / 2.592 | 101.6% / 22.9% / 30.7% |
-| 3 | 109.6% / 108.1% / 129.1% | 2.950 / 2.755 | 101.5% / 22.2% / 29.4% |
-| 6 | 119.9% / 106.7% / 126.6% | 3.097 / 2.973 | 101.0% / 23.0% / 30.5% |
-| 9 | 149.7% / 54.7% / 63.7% | 3.147 / 3.095 | 100.5% / 23.4% / 31.1% |
+| 1 | 106.8% / 88.6% / 109.1% | 2.810 / 2.592 | 101.6% / 22.9% / 30.4% |
+| 3 | 109.6% / 108.1% / 133.1% | 2.950 / 2.755 | 101.5% / 22.2% / 29.3% |
+| 6 | 119.9% / 106.7% / 133.4% | 3.097 / 2.973 | 101.0% / 23.0% / 29.9% |
+| 9 | 149.7% / 54.7% / 65.5% | 3.147 / 3.095 | 100.5% / 23.4% / 31.2% |
 | 12 | 152.3% / - / - | 3.253 / - | 101.1% / - / - |
 
 ### LZ4 by level
@@ -114,11 +121,11 @@ uncompressed; pierrec's levels mapped as described in
 
 
 Single-threaded speed against C `zstd` v1.5.7 (`zstd -b -T1`) and
-[klauspost/compress/zstd](https://github.com/klauspost/compress) v1.20.3,
+[klauspost/compress/zstd](https://github.com/klauspost/compress) v1.20.5,
 over the Silesia corpus: the 12 files whole, plus `silesia.tar` in
 independent 16 KiB, 128 KiB, 1 MiB and 4 MiB blocks (16 rows per level).
 Checksums are off, and each cell is the median of five interleaved runs
-of `bench/compare.sh -k`, measured on 2026-12-23 (one `-n 1` pass over every
+of `bench/compare.sh -k`, measured on 2026-12-23, klauspost on 2026-12-29 (one `-n 1` pass over every
 row per round, so the runs of a row are spread over the whole
 measurement). Treat differences of a few percent as noise.
 
@@ -132,15 +139,15 @@ right is better.
 
 | level | ours, % of C's speed (geomean) | ours, lowest row | klauspost, % of C's speed | ratio, C and ours | ratio, klauspost |
 |---|---|---|---|---|---|
-| 1 | 104.3% | 99.8% (x-ray) | 73.8% | 2.877 | 2.844 |
-| 3 | 105.2% | 102.7% (`silesia.tar`, 128 KiB blocks) | 78.0% | 3.146 | 3.087 |
-| 7 | 102.2% | 100.2% (x-ray) | 158.7% | 3.453 | 3.236 |
-| 11 | 108.0% | 101.0% (`silesia.tar`, 128 KiB blocks) | 87.1% | 3.591 | 3.483 |
-| **all** | **104.9%** | | 94.5% | 3.255 | 3.154 |
+| 1 | 104.3% | 99.8% (x-ray) | 72.4% | 2.877 | 2.844 |
+| 3 | 105.2% | 102.7% (`silesia.tar`, 128 KiB blocks) | 77.4% | 3.146 | 3.087 |
+| 7 | 102.2% | 100.2% (x-ray) | 156.5% | 3.453 | 3.236 |
+| 11 | 108.0% | 101.0% (`silesia.tar`, 128 KiB blocks) | 81.8% | 3.591 | 3.483 |
+| **all** | **104.9%** | | 92.1% | 3.255 | 3.154 |
 
 Ratios are geometric means over the 16 rows of each level. klauspost's
 `SpeedBetterCompression` (level 7) is faster than C's level 7 because it
-compresses less (6.3% below C's ratio); its other levels are 13-26% slower
+compresses less (6.3% below C's ratio); its other levels are 18-28% slower
 than C and compress 1-3% less.
 
 ![zstd decompression: % of C](bench/img/zstd-decompress.svg)
@@ -151,11 +158,11 @@ percentage of C's speed:
 
 | level | ours | klauspost |
 |---|---|---|
-| 1 | 100.1% | 83.4% |
-| 3 | 101.4% | 86.3% |
-| 7 | 101.5% | 86.1% |
-| 11 | 101.4% | 87.0% |
-| **all** | **101.1%** | 85.7% |
+| 1 | 100.1% | 83.0% |
+| 3 | 101.4% | 85.8% |
+| 7 | 101.5% | 85.9% |
+| 11 | 101.4% | 86.8% |
+| **all** | **101.1%** | 85.4% |
 
 The lowest rows are mr at level 1 (95.0%), `silesia.tar` in 16 KiB blocks
 at level 1 (96.2%) and x-ray at level 1 (96.3%); every other row is 98.1%
@@ -163,7 +170,7 @@ to 104.0%. The rows far from the rest in the previous run (`silesia.tar`
 in 4 MiB blocks at level 11, in 1 MiB blocks at level 3, x-ray at level 7,
 and `silesia.tar` in 16 KiB blocks at levels 1 and 7, then 66-74% and about
 151%) measure 103.1%, 103.2%, 100.6%, 96.2% and 98.4%. klauspost falls to
-63-66% of C on the 128 KiB and 16 KiB rows.
+61-67% of C on the 128 KiB and 16 KiB rows.
 
 **Columns of 8-byte integers.** Sorted or slowly changing `uint64` columns
 compress to sequences of about one literal and a short match at offset 8.
@@ -171,15 +178,15 @@ The match's load then waits for the literal store before it (C has the same
 stall); the amd64 sequence loop loads such a match first. Generated columns
 of 8 MiB (little-endian `uint64`) in independent 1 MiB blocks, the same
 method (`bench/compare.sh -mode d -k`, median of five interleaved runs on
-2026-12-25), as percentages of C's speed:
+2026-12-25, klauspost on 2026-12-29), as percentages of C's speed:
 
 | column | ratio at level 3 | level 1: ours / klauspost | level 3: ours / klauspost |
 |---|---|---|---|
-| timestamps in seconds, steps of 1 or 2 | 7.88 | 138.7% / 91.5% | 138.6% / 91.5% |
-| ids growing by 0 to 15 | 7.55 | 132.9% / 91.5% | 133.4% / 91.7% |
-| timestamps in milliseconds, 0 to 2 s apart | 3.87 | 138.2% / 90.9% | 138.5% / 90.8% |
-| random ids below 10^6 | 2.41 | 106.6% / 91.8% | 105.1% / 93.1% |
-| 16-byte rows: a counter and a small random value | 3.52 | 105.6% / 98.6% | 108.4% / 87.5% |
+| timestamps in seconds, steps of 1 or 2 | 7.88 | 138.7% / 91.1% | 138.6% / 91.4% |
+| ids growing by 0 to 15 | 7.55 | 132.9% / 91.5% | 133.4% / 91.2% |
+| timestamps in milliseconds, 0 to 2 s apart | 3.87 | 138.2% / 90.7% | 138.5% / 91.2% |
+| random ids below 10^6 | 2.41 | 106.6% / 92.2% | 105.1% / 93.3% |
+| 16-byte rows: a counter and a small random value | 3.52 | 105.6% / 98.7% | 108.4% / 89.9% |
 
 C decodes the first three at 940 to 985 MB/s and we at about 1300 MB/s. The
 last two do not have that sequence shape and stay near the Silesia figures.
@@ -216,13 +223,14 @@ about 8% between runs on that machine.
 
 Single-threaded speed of raw DEFLATE against libdeflate v1.26 (built as it
 ships, with its BMI2 decoder and SIMD paths on), Go's `compress/flate` and
-[klauspost/compress/flate](https://github.com/klauspost/compress) v1.20.3,
+[klauspost/compress/flate](https://github.com/klauspost/compress) v1.20.5,
 over the Silesia corpus: the 12 files whole, plus `silesia.tar` in
 independent 16 KiB, 128 KiB and 1 MiB blocks (15 rows per level). Each cell
 is the median of five interleaved runs of `bench/gzip/compare.sh` (one
 `-n 1` pass over every row per round; compression and decompression from
 separate runs): compression measured on 2026-12-25 (three rounds on one
-core, two on another), decompression on 2026-12-23 and 2026-12-24; amd64
+core, two on another), decompression on 2026-12-23 and 2026-12-24,
+klauspost on 2026-12-29 (interleaved with libdeflate and ours); amd64
 assembly on. One row is the exception: at level 1 on `osdb` two of the five
 rounds were disturbed (their median put us at 98.6% of libdeflate), so that
 row is from five interleaved runs of all four libraries on 2026-12-28, on
@@ -245,16 +253,15 @@ only around those ranges (see the README).
 
 | level | ours, % of libdeflate's speed (geomean) | ours, lowest row | Go `compress/flate`, % of libdeflate | klauspost, % of libdeflate | ratio, libdeflate and ours | ratio, `compress/flate` and klauspost |
 |---|---|---|---|---|---|---|
-| 1 | 106.8% | 103.4% (reymont) | 88.6% | 105.7% | 2.810 | 2.592 |
-| 3 | 109.6% | 103.2% (x-ray) | 108.1% | 129.1% | 2.950 | 2.755 |
-| 6 | 119.9% | 103.0% (x-ray) | 106.7% | 126.6% | 3.097 | 2.973 |
-| 9 | 149.7% | 105.9% (x-ray) | 54.7% | 63.7% | 3.147 | 3.095 |
+| 1 | 106.8% | 103.4% (reymont) | 88.6% | 109.1% | 2.810 | 2.592 |
+| 3 | 109.6% | 103.2% (x-ray) | 108.1% | 133.1% | 2.950 | 2.755 |
+| 6 | 119.9% | 103.0% (x-ray) | 106.7% | 133.4% | 3.097 | 2.973 |
+| 9 | 149.7% | 105.9% (x-ray) | 54.7% | 65.5% | 3.147 | 3.095 |
 | 12 | 152.3% | 108.9% (x-ray) | - | - | 3.253 | - |
 
 Ratios are geometric means over the 15 rows of each level. Go 1.27's
-`compress/flate` and klauspost produce the same compressed size on 59 of
-the 60 rows (on the other, level 9 on `silesia.tar` in 128 KiB blocks,
-the ratios are 3.046 and 3.045), so they share a ratio column; klauspost is the faster of the two. At levels 3 and 6 both
+`compress/flate` and klauspost produce nearly the same compressed size (the
+ratios differ by at most 0.001 on all 60 rows), so they share a ratio column; klauspost is the faster of the two. At levels 3 and 6 both
 are faster than libdeflate and compress 4-7% less.
 
 ![DEFLATE decompression: % of libdeflate](bench/img/deflate-decompress.svg)
@@ -265,14 +272,14 @@ libdeflate's speed:
 
 | level | ours | Go `compress/flate` | klauspost |
 |---|---|---|---|
-| 1 | 101.6% | 22.9% | 30.7% |
-| 3 | 101.5% | 22.2% | 29.4% |
-| 6 | 101.0% | 23.0% | 30.5% |
-| 9 | 100.5% | 23.4% | 31.1% |
+| 1 | 101.6% | 22.9% | 30.4% |
+| 3 | 101.5% | 22.2% | 29.3% |
+| 6 | 101.0% | 23.0% | 29.9% |
+| 9 | 100.5% | 23.4% | 31.2% |
 | 12 | 101.1% | - | - |
 
 Our lowest decompression row is ooffice at level 3 (98.6%). **We decompress
-about 4.4 times as fast as the Go standard library and 3.3 times as fast as
+about 4.4 times as fast as the Go standard library and 3.4 times as fast as
 klauspost.**
 
 Small blocks, as percentages of libdeflate's speed: `silesia.tar` in
@@ -480,13 +487,18 @@ searches off, so it is not listed):
 | text (dickens) | 1 MiB | 1 | 211 | 212 | 41.07 / 42.08 / 42.08 |
 | text (dickens) | 1 MiB | 6 | 124 | 122 | 37.47 / 38.56 / 38.56 |
 
-**arm64.** On an arm64 server core (the same method on dickens, mozilla,
+**arm64.** On an arm64 server core (Neoverse-N1; dickens, mozilla,
 ooffice, xml and x-ray whole; libdeflate built from source with gcc -O2),
-compression is 97.0% of libdeflate's speed at level 1, 97.5% at 6, 100.9%
-at 9 and 113.0% at 12 (geomean; the lowest row is level 1 on x-ray,
-93.5%), and decompression 97.4-98.8% by level (rows 95.6-102.2%). The
-pure-Go code ran at 57-76% of libdeflate for compression and 52-56% for
-decompression on the same core.
+compression is 95-104% of libdeflate's speed at levels 1 to 6, 106% at 7,
+116% at 8 and 119% at 9 (geomeans, measured on 2026-12-29: one run per row
+at levels 1 to 6, the median of two at 7 to 9; single runs vary by about
+8%). At levels 7 to 9 x-ray, which has few matches, is the lowest row
+(86-91%) and mozilla or dickens the highest (121-138%). With
+`SetSmallInputTuning`, levels 1 to 6 run at 1.19x to 1.47x
+klauspost/compress/gzip v1.20.5 at the same level on pieces of 4, 16 and
+64 KiB. In an earlier measurement level 12 was at 113.0% and decompression at
+97.4-98.8% by level (rows 95.6-102.2%), and the pure-Go code ran at 57-76% of
+libdeflate for compression and 52-56% for decompression.
 
 ## LZ4
 
