@@ -11,7 +11,9 @@
 //     skip_byte, from position 0 so C's window/rebase arithmetic is
 //     unchanged), then parses src. Matches may reach into the history.
 //     Nothing else carries over between calls, so a chunk's output depends
-//     only on (level, history, src, final).
+//     only on (level, history, src, final). (CompressNextChunk continues
+//     the matchfinder of the last chunk instead, where that gives the same
+//     output: keep_tables.go.)
 //   - A non-final chunk sets BFINAL on no block and ends with an empty
 //     stored block (a sync flush: 3 header bits, padding to a byte, 00 00 FF
 //     FF), so every chunk output starts and ends on a byte boundary and
@@ -63,14 +65,16 @@ func (c *Compressor) CompressChunk(dst, history, src []byte, final bool) int {
 // tuning then keep their tables instead of inserting the history again,
 // which would be most of the work of a small chunk; the output can differ
 // from CompressChunk's and then depends on the stream's earlier chunks too.
-// Without the tuning it is CompressChunk.
+// Without the tuning levels 1 to 9 keep their tables too, with exactly
+// CompressChunk's output (keep_tables.go), and levels 10 to 12 are
+// CompressChunk.
 func (c *Compressor) CompressNextChunk(dst, history, src []byte, final bool) int {
 	return c.compressChunk(dst, history, src, final, true)
 }
 
 func (c *Compressor) compressChunk(dst, history, src []byte, final, next bool) int {
-	next = next && c.fastRan
-	c.fastRan = false
+	fastNext, keptNext := next && c.fastRan, next && c.kept && !c.smallInput
+	c.fastRan, c.kept = false, false
 	if len(history) > matchfinderWindowSize {
 		history = history[len(history)-matchfinderWindowSize:]
 	}
@@ -81,6 +85,9 @@ func (c *Compressor) compressChunk(dst, history, src []byte, final, next bool) i
 		if final {
 			return deflateCompressNone(src, dst)
 		}
+		// The matchfinder is as it was, len(src) bytes further back.
+		c.kept = keptNext
+		c.keptBase -= len(src)
 		return c.compressNoneNonFinal(dst, src)
 	}
 
@@ -89,7 +96,7 @@ func (c *Compressor) compressChunk(dst, history, src []byte, final, next bool) i
 	os.init(dst)
 	c.histLen = len(history)
 	c.nonFinal = !final
-	c.fastNext = next
+	c.fastNext, c.keptNext = fastNext, keptNext
 	// Deferred so that not even a panic leaves Compress a stale state.
 	defer c.resetChunkState()
 	// The capacity is clamped so that the matchfinders' bounded loads
@@ -107,7 +114,7 @@ func (c *Compressor) compressChunk(dst, history, src []byte, final, next bool) i
 func (c *Compressor) resetChunkState() {
 	c.histLen = 0
 	c.nonFinal = false
-	c.fastNext = false
+	c.fastNext, c.keptNext = false, false
 }
 
 // chunkInput returns history followed by src as one slice: the caller's

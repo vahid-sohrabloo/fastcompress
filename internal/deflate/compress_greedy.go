@@ -246,7 +246,14 @@ func deflateCompressGreedy(c *Compressor, in []byte, os *outputBitstream) {
 	// not in C (matchfinder_bias.go): a small input is run biased, mostly
 	// without an init; no sparse reset follows it (runClean false).
 	biased := asmLoop && b4 == hcMatchfinderHash4Order && c.hcBiased(inEnd)
-	if biased {
+	// not in C (keep_tables.go): continue the last chunk's matchfinder.
+	keptBase, start, kept := 0, 0, false
+	if c.keptNext && !startClean {
+		keptBase, start, kept = c.keptStart(in, mf.isHead)
+	}
+	if kept {
+		inCurBase = keptBase
+	} else if biased {
 		if startClean {
 			pg.hcLeft = matchfinderWindowSize
 		}
@@ -278,10 +285,10 @@ func deflateCompressGreedy(c *Compressor, in []byte, os *outputBitstream) {
 	// (Through copies: taking the address of inCurBase or of the hashes
 	// would keep them in memory for the whole function.)
 	if c.histLen > 0 && inEnd-c.histLen >= 5 {
-		seq := loadLE32(in, 0)
+		seq := loadLE32(in, start)
 		nextHashes := [2]uint32{lzHash(seq&0xFFFFFF, b3), lzHash(seq, b4)}
 		histBase := inCurBase
-		mf.skipBytesOrder(in, &histBase, 0, inEnd, uint32(c.histLen), &nextHashes, b3, b4)
+		mf.skipBytesOrder(in, &histBase, start, inEnd, uint32(c.histLen-start), &nextHashes, b3, b4)
 		inCurBase = histBase
 		nextHash3, nextHash4 = nextHashes[0], nextHashes[1]
 	}
@@ -594,4 +601,5 @@ func deflateCompressGreedy(c *Compressor, in []byte, os *outputBitstream) {
 			break
 		}
 	}
+	c.keepTables(inCurBase, inEnd)
 }

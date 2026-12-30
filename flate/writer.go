@@ -159,9 +159,7 @@ func (z *Writer) SkipIncompressibleMode() SkipMode { return z.c.SkipIncompressib
 // compressor on or off (off by default; see Compressor.SetSmallInputTuning).
 // It applies to all data compressed after the call, whatever the length of
 // the stream, with or without a dictionary and Flush, and is kept across
-// Reset. Streams that are flushed often gain most: the search tables are
-// kept from one chunk to the next, which without the tuning are filled with
-// the last 32 KiB again after every Flush.
+// Reset.
 func (z *Writer) SetSmallInputTuning(on bool) { z.c.SetSmallInputTuning(on) }
 
 // SmallInputTuning reports whether the small-input tuning is on

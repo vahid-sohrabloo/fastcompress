@@ -124,7 +124,14 @@ func deflateCompressFastest(c *Compressor, in []byte, os *outputBitstream) {
 	// leaves the entries past 1 << ord as they were, so the run does not
 	// start from a fully clean table.
 	startClean := pf.mfClean
-	if !startClean {
+	// not in C (keep_tables.go): continue the last chunk's matchfinder.
+	keptBase, start, kept := 0, 0, false
+	if c.keptNext && !startClean {
+		keptBase, start, kept = c.keptStart(in, mf.isHead)
+	}
+	if kept {
+		inCurBase = keptBase
+	} else if !startClean {
 		if ord == htMatchfinderHashOrder {
 			mf.init()
 			startClean = true
@@ -139,9 +146,9 @@ func deflateCompressFastest(c *Compressor, in []byte, os *outputBitstream) {
 	// (Through a copy of the base: taking inCurBase's address would keep it
 	// in memory for the whole function.)
 	if c.histLen > 0 && inEnd-c.histLen >= htMatchfinderRequiredNbytes {
-		nextHash = lzHash(loadLE32(in, 0), ord)
+		nextHash = lzHash(loadLE32(in, start), ord)
 		histBase := inCurBase
-		mf.skipBytesOrder(in, &histBase, 0, inEnd, uint32(c.histLen), &nextHash, ord)
+		mf.skipBytesOrder(in, &histBase, start, inEnd, uint32(c.histLen-start), &nextHash, ord)
 		inCurBase = histBase
 	}
 	inNext = c.histLen
@@ -319,5 +326,6 @@ func deflateCompressFastest(c *Compressor, in []byte, os *outputBitstream) {
 			break
 		}
 	}
+	c.keepTables(inCurBase, inEnd)
 	pf.endInCurBase, pf.endNextHash = inCurBase, nextHash
 }

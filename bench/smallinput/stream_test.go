@@ -23,7 +23,8 @@ func (c *countWriter) Write(p []byte) (int, error) { *c += countWriter(len(p)); 
 
 // BenchmarkStream compresses each file of SMALLINPUT_STREAM (a directory)
 // as one stream through one reused gzip Writer: klauspost/compress at
-// levels 1 to 6 against fastcompress with SetSmallInputTuning off and on,
+// levels 1 to 9 against fastcompress with SetSmallInputTuning off and on
+// (on: levels 1 to 6),
 // written in pieces of 32 KiB, without Flush and with a Flush after every
 // 4 KiB, 64 KiB and 256 KiB.
 func BenchmarkStream(b *testing.B) {
@@ -42,7 +43,7 @@ func BenchmarkStream(b *testing.B) {
 		raw += len(d)
 	}
 	for _, flush := range []int{0, 4 << 10, 64 << 10, 256 << 10} {
-		for l := 1; l <= 6; l++ {
+		for l := 1; l <= 9; l++ {
 			kw, err := kgzip.NewWriterLevel(nil, l)
 			if err != nil {
 				b.Fatal(err)
@@ -57,6 +58,9 @@ func BenchmarkStream(b *testing.B) {
 				name string
 				w    streamWriter
 			}{{"klauspost", kw}, {"fast", fw}, {"fast_small", tw}} {
+				if lib.name == "fast_small" && l > 6 {
+					continue
+				}
 				b.Run(fmt.Sprintf("flush%dK/L%d/%s", flush>>10, l, lib.name), func(b *testing.B) {
 					run := func() (n int) {
 						for _, d := range set {

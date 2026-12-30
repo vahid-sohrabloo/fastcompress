@@ -335,6 +335,23 @@ klauspost/compress/gzip v1.20.5 at the same level (`BenchmarkStream` in
 | 5 | 1.49x / 1.50x / 1.48x / 1.33x | +0.8% / +0.8% / +0.8% / +0.4% |
 | 6 | 1.27x / 1.27x / 1.26x / 1.27x | -0.4% / -0.4% / -0.4% / -0.5% |
 
+Streams flushed every 4 KiB, without the tuning (the default): a `Writer`
+keeps the match finder's tables of levels 1 to 9 between flushes, where up to
+v0.6.0 it inserted the last 32 KiB again after each one; the output is the
+same. 2 MiB of each of the five files, otherwise as above (2026-12-30):
+
+| level | speed against v0.6.0 | speed against klauspost (v0.6.0's) | output against klauspost |
+|---|---|---|---|
+| 1 | 2.6x | 1.06x (0.40x) | 6.5% smaller |
+| 2 | 3.2x | 0.73x (0.23x) | 6.0% smaller |
+| 3 | 3.0x | 0.83x (0.28x) | 4.7% smaller |
+| 4 | 3.0x | 0.98x (0.32x) | 4.5% smaller |
+| 5 | 2.7x | 1.00x (0.37x) | 3.8% smaller |
+| 6 | 2.7x | 1.04x (0.38x) | 3.8% smaller |
+| 7 | 2.4x | 1.27x (0.54x) | 2.3% smaller |
+| 8 | 2.4x | 1.28x (0.53x) | 1.8% smaller |
+| 9 | 2.2x | 1.81x (0.82x) | 1.5% smaller |
+
 Without the tuning (the default; the output is libdeflate's), the same runs
 against klauspost at the same level number:
 
