@@ -114,6 +114,14 @@ type compressorState struct {
 	// CompressNextChunk call, whether the run before it was one.
 	fastRan, fastWide, fastNext bool
 
+	// Not in C (keep_tables.go): whether the next chunk can continue the
+	// matchfinder of levels 1 to 9, and its window base relative to the end
+	// of the data so far; and, during a CompressNextChunk call, whether the
+	// run may do so.
+	kept     bool
+	keptBase int
+	keptNext bool
+
 	// Not in C: CompressChunk's copy of history+src when the caller's are
 	// not adjacent (allocated on first use).
 	chunkBuf []byte

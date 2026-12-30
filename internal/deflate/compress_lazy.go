@@ -92,7 +92,18 @@ func deflateCompressLazyGeneric(c *Compressor, in []byte, os *outputBitstream, l
 	// without an init; no sparse reset follows it (runClean false). (Only
 	// with an assembly loop for the matchfinder, as below.)
 	biased := useLazyLoopAsm && (!rows || hcRowsDefault) && c.hcBiased(inEnd)
-	if biased && rows {
+	// not in C (keep_tables.go): continue the last chunk's matchfinder.
+	keptBase, start, kept := 0, 0, false
+	if c.keptNext && !pg.mfClean && rows == pg.rows {
+		if rows {
+			keptBase, start, kept = c.keptStart(in, pg.rowMf.isHead)
+		} else {
+			keptBase, start, kept = c.keptStart(in, mf.isHead)
+		}
+	}
+	if kept {
+		inCurBase = keptBase
+	} else if biased && rows {
 		bias, init := hcBiasStart(&pg.rowLeft, inEnd)
 		if init {
 			pg.rowMf.init()
@@ -125,17 +136,17 @@ func deflateCompressLazyGeneric(c *Compressor, in []byte, os *outputBitstream, l
 	pg.mfClean = false
 	pg.rows = rows
 	// not in C (matchfinder_clear.go): the full orders, from clean tables
-	pg.runB3, pg.runB4, pg.runClean = hcMatchfinderHash3Order, hcMatchfinderHash4Order, !biased
+	pg.runB3, pg.runB4, pg.runClean = hcMatchfinderHash3Order, hcMatchfinderHash4Order, !biased && !kept
 	// deviation from C: CompressChunk's history in[:c.histLen] is run
 	// through the matchfinder (not output), so matches may reach into it.
 	if c.histLen > 0 && inEnd-c.histLen >= 5 {
-		seq := loadLE32(in, 0)
+		seq := loadLE32(in, start)
 		nextHashes[0] = lzHash(seq&0xFFFFFF, hcMatchfinderHash3Order)
 		nextHashes[1] = lzHash(seq, hcMatchfinderHash4Order)
 		if rows {
-			pg.rowMf.skipBytes(in, &inCurBase, 0, inEnd, uint32(c.histLen), &nextHashes)
+			pg.rowMf.skipBytes(in, &inCurBase, start, inEnd, uint32(c.histLen-start), &nextHashes)
 		} else {
-			mf.skipBytes(in, &inCurBase, 0, inEnd, uint32(c.histLen), &nextHashes)
+			mf.skipBytes(in, &inCurBase, start, inEnd, uint32(c.histLen-start), &nextHashes)
 		}
 	}
 	inNext = c.histLen
@@ -331,4 +342,5 @@ func deflateCompressLazyGeneric(c *Compressor, in []byte, os *outputBitstream, l
 			break
 		}
 	}
+	c.keepTables(inCurBase, inEnd)
 }
