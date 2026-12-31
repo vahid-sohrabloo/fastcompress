@@ -43,6 +43,11 @@ type greedyState struct {
 	// rowLeft is the same for rowMf.
 	hcLeft, rowLeft int
 
+	// Not in C (keep_tables.go): the last run left hash3 out from this
+	// matchfinder position on (h3Behind false: hash3_tab is up to date).
+	h3Pos    int
+	h3Behind bool
+
 	// Not in C: the table of deflateCompressFast2 and its base.
 	f2Tab  *[1 << f2Order]uint32
 	f2Base uint32
@@ -280,6 +285,9 @@ func deflateCompressGreedy(c *Compressor, in []byte, os *outputBitstream) {
 	// the position from which it was left out (-1: hash3_tab is up to date).
 	noH3 := asmLoop && b4 == hcMatchfinderHash4Order && c.hcNoH3(in)
 	h3From := -1
+	if kept && pg.h3Behind {
+		h3From = max(0, inCurBase+pg.h3Pos)
+	}
 	// deviation from C: CompressChunk's history in[:c.histLen] is run
 	// through the matchfinder (not output), so matches may reach into it.
 	// (Through copies: taking the address of inCurBase or of the hashes
@@ -602,4 +610,5 @@ func deflateCompressGreedy(c *Compressor, in []byte, os *outputBitstream) {
 		}
 	}
 	c.keepTables(inCurBase, inEnd)
+	pg.h3Pos, pg.h3Behind = h3From-inCurBase, h3From >= 0
 }

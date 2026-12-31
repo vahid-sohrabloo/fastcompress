@@ -42,7 +42,29 @@ func keptStream(t testing.TB, next, prime *Compressor, in []byte, sizes []int) (
 
 func keptInputs() [][]byte {
 	run := bytes.Repeat([]byte{'x'}, 100000)
-	return append(fastStreamInputs(), run, append(jsonLike(51, 3000), run...), dnaLike(52, 200000))
+	return append(fastStreamInputs(), run, append(jsonLike(51, 3000), run...), dnaLike(52, 200000), mixedLike(53, 300000))
+}
+
+// mixedLike switches between data whose blocks have a minimum match length
+// of 3 (many different literals, short repeats) and above (text), so that
+// the greedy compressor leaves hash3 out for some chunks and needs it again
+// in later ones (hc_nohash3.go).
+func mixedLike(seed uint64, n int) []byte {
+	r := rand.New(rand.NewPCG(seed, 4))
+	b := make([]byte, 0, n+20000)
+	for len(b) < n {
+		if r.IntN(2) == 0 {
+			b = append(b, dnaLike(r.Uint64(), 500+r.IntN(19000))...)
+			continue
+		}
+		for end := len(b) + 500 + r.IntN(19000); len(b) < end; {
+			b = append(b, byte(r.Uint32()), byte(r.Uint32()))
+			if at := len(b) - 1 - r.IntN(min(len(b)-1, 40000)); at+3 <= len(b) {
+				b = append(b, b[at:at+3]...)
+			}
+		}
+	}
+	return b[:n]
 }
 
 // dnaLike has few different literals (a minimum match length above 3).
@@ -65,6 +87,7 @@ func TestKeepTables(t *testing.T) {
 				withDeflateAsm(asm, func() {
 					r := rand.New(rand.NewPCG(uint64(level), 78))
 					next, prime := newChunkCompressor(t, level), newChunkCompressor(t, level)
+					prime.keepMatchfinder = true // with hash3 in every block
 					kept := 0
 					for i, in := range keptInputs() {
 						if level >= 10 {
@@ -102,6 +125,7 @@ func FuzzKeepTables(f *testing.F) {
 	var next, prime [9]*Compressor
 	for i := range next {
 		next[i], prime[i] = newChunkCompressor(f, i+1), newChunkCompressor(f, i+1)
+		prime[i].keepMatchfinder = true
 	}
 	f.Fuzz(func(t *testing.T, data []byte) {
 		if len(data) < 10 {

@@ -79,14 +79,14 @@ type Writer struct {
 	c     *deflate.Compressor
 	dict  []byte // the preset dictionary's last 32 KiB (NewWriterDict)
 
-	// buf holds the history (buf[:hist], the last <= 32 KiB of the data
-	// before the pending chunk) followed by the pending input
+	// buf holds the history (buf[start:hist], the last <= 32 KiB of the
+	// data before the pending chunk) followed by the pending input
 	// (buf[hist:n], <= chunkSize bytes): adjacent, so CompressChunk needs
 	// no copy.
-	buf     []byte
-	hist, n int
-	next    bool   // the pending chunk continues the one c compressed last
-	out     []byte // compressed output of one chunk
+	buf            []byte
+	start, hist, n int
+	next           bool   // the pending chunk continues the one c compressed last
+	out            []byte // compressed output of one chunk
 
 	err    error
 	closed bool
@@ -133,7 +133,7 @@ func (z *Writer) Reset(w io.Writer) {
 	z.err = nil
 	z.closed = false
 	z.next = false
-	z.hist, z.n = 0, 0
+	z.start, z.hist, z.n = 0, 0, 0
 	if len(z.dict) > 0 {
 		z.grow(len(z.dict))
 		z.hist = copy(z.buf, z.dict)
@@ -181,11 +181,25 @@ func (z *Writer) SetHuffmanTable(t *HuffmanTable) {
 // compressed after the call; it and what was learnt are kept across Reset.
 func (z *Writer) SetAdaptiveHuffman(on bool) { z.c.SetAdaptiveHuffman(on) }
 
-// grow makes buf hold at least need bytes (at most windowSize+chunkSize),
-// doubling it so the copies stay amortised.
+// slide moves the history and the pending input to the front of buf.
+func (z *Writer) slide() {
+	copy(z.buf, z.buf[z.start:z.n])
+	z.start, z.hist, z.n = 0, z.hist-z.start, z.n-z.start
+}
+
+// grow makes room in buf up to index need (at most hist+chunkSize), by
+// moving its contents to the front (hist and n change) and, if that is not
+// enough, enlarging it, doubling it so the copies stay amortised.
 func (z *Writer) grow(need int) {
 	if need <= len(z.buf) {
 		return
+	}
+	if z.start > 0 {
+		need -= z.start
+		z.slide()
+		if need <= len(z.buf) {
+			return
+		}
 	}
 	nb := make([]byte, min(max(need, 2*len(z.buf), 4096), windowSize+chunkSize))
 	copy(nb, z.buf[:z.n])
@@ -254,7 +268,7 @@ func (z *Writer) compress(final bool) error {
 	if z.next {
 		compress = z.c.CompressNextChunk
 	}
-	m := compress(z.out, z.buf[:z.hist], src, final)
+	m := compress(z.out, z.buf[z.start:z.hist], src, final)
 	z.next = !final
 	if m == 0 {
 		// Cannot happen: z.out holds CompressChunkBound(len(src)) bytes.
@@ -266,9 +280,13 @@ func (z *Writer) compress(final bool) error {
 		z.err = io.ErrShortWrite
 	}
 	if !final {
-		h := min(z.n, windowSize)
-		copy(z.buf, z.buf[z.n-h:z.n])
-		z.hist, z.n = h, h
+		z.start, z.hist = max(z.start, z.n-windowSize), z.n
+		// Moved now, while nothing is pending, unless the next chunk fits
+		// behind it if it is as long as this one: a stream flushed often
+		// would spend much of its time moving the history.
+		if z.n+len(src) > len(z.buf) {
+			z.slide()
+		}
 	}
 	return z.err
 }
