@@ -42,6 +42,14 @@
 // positions before its end, all of which a run with hash3 has inserted
 // (those of a stored run a second time, to the same effect).
 //
+// A chunk with history (CompressChunk) inserts every history position under
+// its own hash, position 0 too, so the exception above does not arise. A
+// stream that continues its tables (keep_tables.go) can go on without hash3
+// from one chunk to the next: the position from which it was left out is
+// kept with the tables. (A rebuild then starts at position 0 only if that
+// is MATCHFINDER_WINDOW_SIZE bytes back, out of range for every search: the
+// hash rebuildHash3 inserts it at does not matter.)
+//
 // A biased run (matchfinder_bias.go) has a single compressed block, so it
 // never rebuilds; the entries it leaves in hash3_tab are older ones, below
 // its bias.
@@ -52,11 +60,11 @@ import "encoding/binary"
 
 // hcNoH3 reports whether the greedy compressor may leave hash3 out of the
 // blocks that do not need it: only with the assembly loops that have the
-// variant and without history (CompressChunk); and not for an input in
-// whose first 4 bytes hash4 is 0 (see above).
+// variant, and not for an input without history in whose first 4 bytes hash4
+// is 0 (see above).
 func (c *Compressor) hcNoH3(in []byte) bool {
-	return hcNoH3Asm && c.histLen == 0 && !c.keepMatchfinder &&
-		(len(in) < 4 || lzHash(loadLE32(in, 0), hcMatchfinderHash4Order) != 0)
+	return hcNoH3Asm && !c.keepMatchfinder &&
+		(c.histLen > 0 || len(in) < 4 || lzHash(loadLE32(in, 0), hcMatchfinderHash4Order) != 0)
 }
 
 // rebuildHash3 inserts the positions from..end-1 of in (those of the last

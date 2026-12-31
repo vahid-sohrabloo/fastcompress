@@ -18,9 +18,9 @@
 // slide changes nothing that is in range.
 //
 // Only a run that had a history itself is continued. A run without one
-// inserts its first position at hash 0, as C does, not at its own hash; it
-// can leave hash3 out (hc_nohash3.go) or leave entries of earlier inputs
-// below its bias (matchfinder_bias.go). So the second chunk of a stream
+// inserts its first position at hash 0, as C does, not at its own hash, and
+// it can leave entries of earlier inputs below its bias
+// (matchfinder_bias.go). So the second chunk of a stream
 // inserts the history, and the ones after it continue.
 //
 // The bt matchfinder of levels 10 to 12 is not continued: the shape of its

@@ -63,6 +63,10 @@ GLOBL f3mul<>(SB), RODATA|NOPTR, $8
 // callers' checks). Reads in: the 8 bytes at t+4 and s+4, then lzExtend's
 // words and bytes below s + maxLen <= len(in) and t + maxLen < s + maxLen.
 TEXT f3Len<>(SB), NOSPLIT, $0-0
+	// The function and those after it in this file keep their places
+	// relative to 64-byte boundaries: 32 bytes further on, levels 3 and 4
+	// of the tuning were 2-4% slower (Zen 4).
+	PCALIGN $64
 	MOVQ R14, CX
 	SUBQ BX, CX
 	CMPQ CX, $258
